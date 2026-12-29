@@ -1,0 +1,157 @@
+//! Simple commands: command search and execution (XCU 2.9.1, 2.9.1.1).
+
+use std::ffi::{OsStr, OsString};
+use std::fmt;
+use std::io;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::path::PathBuf;
+use std::process::{Command, ExitStatus};
+
+use crate::parser::ast::SimpleCommand;
+
+/// Search path used when `PATH` is unset.
+const DEFAULT_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
+
+/// Why a command could not be run.
+#[derive(Debug)]
+pub enum ExecError {
+    /// No executable was found (status 127).
+    NotFound(String),
+    /// The command was found but could not be executed.
+    Exec {
+        name: String,
+        err: io::Error,
+        status: i32,
+    },
+    /// The command uses a feature that is not implemented yet.
+    Unsupported(&'static str),
+}
+
+impl ExecError {
+    /// Exit status the shell reports for this error.
+    pub fn status(&self) -> i32 {
+        match self {
+            ExecError::NotFound(_) => 127,
+            ExecError::Exec { status, .. } => *status,
+            ExecError::Unsupported(_) => 2,
+        }
+    }
+}
+
+impl fmt::Display for ExecError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ExecError::NotFound(name) => write!(f, "{name}: not found"),
+            ExecError::Exec { name, err, .. } => write!(f, "{name}: {}", describe(err)),
+            ExecError::Unsupported(what) => write!(f, "{what}: not supported yet"),
+        }
+    }
+}
+
+impl std::error::Error for ExecError {}
+
+/// Executes a simple command and returns its exit status.
+pub fn execute_simple(cmd: &SimpleCommand) -> Result<i32, ExecError> {
+    if !cmd.assignments.is_empty() {
+        return Err(ExecError::Unsupported("variable assignments"));
+    }
+    if !cmd.redirects.is_empty() {
+        return Err(ExecError::Unsupported("redirections"));
+    }
+    let Some((name, args)) = cmd.words.split_first() else {
+        return Ok(0);
+    };
+    if name.contains('/') {
+        return spawn(name, OsStr::new(name), args).map_err(|err| exec_error(name, err, 126));
+    }
+    let path = std::env::var_os("PATH").unwrap_or_else(|| OsString::from(DEFAULT_PATH));
+    // Like dash, a candidate that exists but cannot be executed does not
+    // stop the search; if nothing runs the status is still 127.
+    let mut last_err = None;
+    for candidate in search_candidates(&path, name) {
+        match spawn(name, candidate.as_os_str(), args) {
+            Ok(status) => return Ok(status),
+            Err(err) if is_missing(&err) => {}
+            Err(err) => last_err = Some(err),
+        }
+    }
+    match last_err {
+        Some(err) => Err(exec_error(name, err, 127)),
+        None => Err(ExecError::NotFound(name.clone())),
+    }
+}
+
+/// Yields `dir/name` for each `PATH` entry; an empty entry means `.`.
+fn search_candidates<'a>(path: &'a OsStr, name: &'a str) -> impl Iterator<Item = PathBuf> + 'a {
+    path.as_bytes().split(|&b| b == b':').map(move |dir| {
+        let dir = if dir.is_empty() { b"." as &[u8] } else { dir };
+        PathBuf::from(OsStr::from_bytes(dir)).join(name)
+    })
+}
+
+fn spawn(name: &str, program: &OsStr, args: &[String]) -> io::Result<i32> {
+    let status = Command::new(program).arg0(name).args(args).status()?;
+    Ok(exit_code(status))
+}
+
+/// Converts a wait status into a shell exit status (128 + signal number).
+fn exit_code(status: ExitStatus) -> i32 {
+    match (status.code(), status.signal()) {
+        (Some(code), _) => code,
+        (None, Some(sig)) => 128 + sig,
+        (None, None) => 1,
+    }
+}
+
+fn is_missing(err: &io::Error) -> bool {
+    matches!(
+        err.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    )
+}
+
+fn exec_error(name: &str, err: io::Error, found_status: i32) -> ExecError {
+    if is_missing(&err) {
+        ExecError::NotFound(name.to_string())
+    } else {
+        ExecError::Exec {
+            name: name.to_string(),
+            err,
+            status: found_status,
+        }
+    }
+}
+
+/// `strerror`-style text without Rust's " (os error N)" suffix.
+fn describe(err: &io::Error) -> String {
+    let text = err.to_string();
+    match text.find(" (os error ") {
+        Some(i) => text[..i].to_string(),
+        None => text,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn issue_8_search_candidates_empty_entry_is_cwd() {
+        let got: Vec<_> = search_candidates(OsStr::new("/a::/b"), "x").collect();
+        assert_eq!(
+            got,
+            vec![
+                PathBuf::from("/a/x"),
+                PathBuf::from("./x"),
+                PathBuf::from("/b/x")
+            ]
+        );
+    }
+
+    #[test]
+    fn issue_8_describe_strips_os_error_suffix() {
+        let err = io::Error::from_raw_os_error(13);
+        assert_eq!(describe(&err), "Permission denied");
+    }
+}
