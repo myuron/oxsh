@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    name: fmt / clippy / test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+      - uses: Swatinem/rust-cache@v2
+      - name: Prepare dev shell
+        run: nix develop -c true
+      - name: cargo fmt
+        run: nix develop -c cargo fmt --all -- --check
+      - name: cargo clippy
+        run: nix develop -c cargo clippy --all-targets --locked -- -D warnings
+      - name: cargo test
+        run: nix develop -c cargo test --locked
+
+  nix:
+    name: nix flake check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+      - name: nix flake check
+        run: nix flake check -L
+      - name: nix build
+        run: nix build -L
