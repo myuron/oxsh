@@ -135,6 +135,8 @@ pub struct Parser {
     alias_next: Option<usize>,
     /// Aliases expanded so far for the current command-name word.
     alias_seen: Vec<String>,
+    /// Position where `begin_command` last substituted aliases.
+    alias_checked: Option<usize>,
 }
 
 impl Parser {
@@ -149,6 +151,7 @@ impl Parser {
             lex_error,
             alias_next: None,
             alias_seen: Vec::new(),
+            alias_checked: None,
         }
     }
 
@@ -159,13 +162,14 @@ impl Parser {
             lex_error: None,
             alias_next: None,
             alias_seen: Vec::new(),
+            alias_checked: None,
         }
     }
 
     /// Parses the next complete command (one line's worth of list), or
     /// returns `None` at end of input.
     pub fn parse_complete_command(&mut self) -> PResult<Option<List>> {
-        self.skip_newlines();
+        self.skip_linebreak()?;
         if self.peek().is_none() {
             return match self.lex_error {
                 Some(e) => Err(ParseError::Lex(e)),
@@ -190,6 +194,7 @@ impl Parser {
             };
             self.pos += 1;
             list.push(ListItem { and_or, is_async });
+            self.begin_command()?;
             if self.peek().is_none() && self.lex_error.is_some() {
                 return Err(self.unexpected(None));
             }
@@ -304,7 +309,7 @@ impl Parser {
     /// Like `compound_list` but may be empty (used for case item bodies).
     fn parse_compound_list_opt(&mut self) -> PResult<List> {
         let mut list = Vec::new();
-        self.skip_newlines();
+        self.skip_linebreak()?;
         while !self.at_list_end() {
             let and_or = self.parse_and_or()?;
             let (is_async, sep) = match self.peek() {
@@ -323,7 +328,7 @@ impl Parser {
                 self.pos += 1;
             }
             list.push(ListItem { and_or, is_async });
-            self.skip_newlines();
+            self.skip_linebreak()?;
         }
         Ok(list)
     }
@@ -338,7 +343,7 @@ impl Parser {
                 _ => break,
             };
             self.pos += 1;
-            self.skip_newlines();
+            self.skip_linebreak()?;
             rest.push((op, self.parse_pipeline()?));
         }
         Ok(AndOr { first, rest })
@@ -352,16 +357,14 @@ impl Parser {
         let mut commands = vec![self.parse_command()?];
         while self.peek_op(Op::Pipe) {
             self.pos += 1;
-            self.skip_newlines();
+            self.skip_linebreak()?;
             commands.push(self.parse_command()?);
         }
         Ok(Pipeline { negated, commands })
     }
 
     fn parse_command(&mut self) -> PResult<Command> {
-        self.alias_next = None;
-        self.alias_seen.clear();
-        self.expand_command_alias();
+        self.begin_command()?;
         if let Some(cc) = self.parse_compound_command()? {
             let redirects = self.parse_redirect_list()?;
             return Ok(Command::Compound(cc, redirects));
@@ -546,9 +549,9 @@ impl Parser {
                 cmd.redirects.push(r);
                 continue;
             }
-            self.expand_following_alias();
+            self.expand_following_alias()?;
             if cmd.words.is_empty() && !(cmd.assignments.is_empty() && cmd.redirects.is_empty()) {
-                self.expand_command_alias();
+                self.expand_command_alias()?;
             }
             let Some(Token::Word(w)) = self.peek() else {
                 break;

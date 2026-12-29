@@ -4,17 +4,46 @@
 //! the tokens of its value before the grammar is applied to it. If the value
 //! ends in a blank, the word following it is checked as well.
 
-use super::Parser;
+use super::{PResult, ParseError, Parser};
 use crate::builtins::alias;
 use crate::lexer::{Token, tokenize_partial};
 
 impl Parser {
+    /// Starts a new command at the current position: substitutes aliases for
+    /// its command-name word. A position already handled is left alone, so
+    /// callers may check what follows the substitution before parsing it.
+    pub(super) fn begin_command(&mut self) -> PResult<()> {
+        if self.alias_checked == Some(self.pos) {
+            return Ok(());
+        }
+        if self.alias_next.is_some_and(|i| i <= self.pos) {
+            self.alias_next = None;
+        }
+        self.alias_seen.clear();
+        self.expand_command_alias()?;
+        self.alias_checked = Some(self.pos);
+        Ok(())
+    }
+
+    /// Skips a linebreak where a command is expected next, together with
+    /// lines that alias substitution leaves empty: after an empty alias
+    /// value, the newline is an ordinary newline (XCU 2.3.1, 2.10.2).
+    pub(super) fn skip_linebreak(&mut self) -> PResult<()> {
+        loop {
+            self.skip_newlines();
+            self.begin_command()?;
+            if self.peek() != Some(&Token::Newline) {
+                return Ok(());
+            }
+        }
+    }
+
     /// Substitutes aliases for the word at the current position, which must
     /// be in command-name position. The value's first word is checked again,
     /// but an alias is not expanded inside its own expansion. Aliases already
     /// expanded for this word are recorded in `alias_seen`, which the caller
     /// clears when a new command starts.
-    pub(super) fn expand_command_alias(&mut self) {
+    pub(super) fn expand_command_alias(&mut self) -> PResult<()> {
         while let Some(Token::Word(word)) = self.peek() {
             if !alias::is_alias_name(word) || self.alias_seen.contains(word) {
                 break;
@@ -24,23 +53,33 @@ impl Parser {
             };
             let word = word.clone();
             self.alias_seen.push(word);
-            // An unterminated quote in the value is left as literal text in
-            // the tokens recognized so far.
-            let (tokens, _) = tokenize_partial(&value);
+            let (tokens, lex_error) = tokenize_partial(&value);
+            if let Some(e) = lex_error {
+                return Err(ParseError::Lex(e));
+            }
             let len = tokens.len();
             self.tokens.splice(self.pos..=self.pos, tokens);
-            self.alias_next = value.ends_with([' ', '\t']).then_some(self.pos + len);
+            // A pending check of the word after an enclosing alias's value
+            // moves with the tokens after the substituted word.
+            if let Some(i) = self.alias_next.filter(|&i| i > self.pos) {
+                self.alias_next = Some(i + len - 1);
+            }
+            if value.ends_with([' ', '\t']) {
+                self.alias_next = Some(self.pos + len);
+            }
         }
+        Ok(())
     }
 
     /// Substitutes aliases for the current word if it follows an alias value
     /// that ended in a blank.
-    pub(super) fn expand_following_alias(&mut self) {
+    pub(super) fn expand_following_alias(&mut self) -> PResult<()> {
         if self.alias_next == Some(self.pos) {
             self.alias_next = None;
             self.alias_seen.clear();
-            self.expand_command_alias();
+            self.expand_command_alias()?;
         }
+        Ok(())
     }
 }
 

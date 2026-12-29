@@ -101,3 +101,55 @@ fn issue_43_alias_missing_name() {
         1,
     );
 }
+
+#[test]
+fn issue_43_empty_alias_value_on_own_line() {
+    check("alias e=\ne\necho ok", "ok\n", "", 0);
+    check("alias e=\" \"\ne\necho ok", "ok\n", "", 0);
+    check("alias e=\ne echo hi", "hi\n", "", 0);
+    check("alias e=\nfalse\ne", "", "", 1);
+    check("alias e=\ne\n\ne\necho ok", "ok\n", "", 0);
+}
+
+#[test]
+fn issue_43_empty_alias_value_after_operator() {
+    check("alias e=\nfalse; e\necho ok", "ok\n", "", 0);
+    check("alias e=\nfalse && e\necho ok", "", "", 1);
+    check("alias e=\necho x | e\ncat; echo ok", "x\nok\n", "", 0);
+}
+
+#[test]
+fn issue_43_empty_alias_value_before_semicolon_is_error() {
+    check(
+        "alias e=\ne;\necho ok",
+        "",
+        "oxsh: syntax error: \";\" unexpected\n",
+        2,
+    );
+}
+
+#[test]
+fn issue_43_trailing_blank_in_last_command_of_value() {
+    check("alias a='echo x; echo ' b=hi\na b", "x\nhi\n", "", 0);
+    check("alias a='b; echo ' b=true c=hi\na c", "hi\n", "", 0);
+}
+
+#[test]
+fn issue_43_unterminated_quote_in_value_is_error() {
+    check(
+        "alias x=\"echo 'a\"\nx\necho after",
+        "",
+        "oxsh: Syntax error: Unterminated quoted string\n",
+        2,
+    );
+}
+
+#[test]
+fn issue_43_alias_rejects_invalid_name() {
+    check(
+        "alias 'a b=c' ok=1; echo $?; alias ok",
+        "2\n",
+        "oxsh: alias: a b: invalid alias name\noxsh: alias: ok not found\n",
+        1,
+    );
+}

@@ -58,7 +58,11 @@ pub fn run(args: &[String]) -> i32 {
     }
     let mut status = 0;
     for arg in args {
-        if let Some((name, value)) = arg.split_once('=') {
+        if let Some((name, value)) = arg.split_once('=').filter(|(n, _)| !n.is_empty()) {
+            if !is_alias_name(name) {
+                eprintln!("oxsh: alias: {name}: invalid alias name");
+                return 2;
+            }
             define(name, value);
             continue;
         }
