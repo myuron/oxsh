@@ -64,7 +64,7 @@ pub struct StdIo {
 impl StdIo {
     /// Applies the descriptors to `command`, duplicating them so that each
     /// spawn attempt (PATH search, script fallback) gets its own copy.
-    fn apply(&self, command: &mut Command) -> io::Result<()> {
+    pub(super) fn apply(&self, command: &mut Command) -> io::Result<()> {
         if let Some(fd) = &self.stdin {
             command.stdin(Stdio::from(fd.try_clone()?));
         }
