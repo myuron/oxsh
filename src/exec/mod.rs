@@ -1,8 +1,8 @@
 //! Command execution (POSIX.1-2017 XCU 2.9).
 //!
-//! Only simple commands that name external utilities are supported so far;
-//! other constructs report an error until their issues are implemented.
+//! Constructs that are not implemented yet report an error.
 
+mod compound;
 mod pipeline;
 mod simple;
 
@@ -15,7 +15,12 @@ pub use simple::{ExecError, execute_simple};
 /// Each item sees the status of the previous one as `$?` (XCU 2.5.2); the
 /// first sees 0.
 pub fn run_list(list: &List) -> i32 {
-    let mut status = 0;
+    run_list_from(list, 0)
+}
+
+/// Executes a list whose first item sees `last_status` as `$?`.
+fn run_list_from(list: &List, last_status: i32) -> i32 {
+    let mut status = last_status;
     for item in list {
         status = run_item(item, status);
     }
@@ -68,7 +73,9 @@ fn run_commands(commands: &[Command], last_status: i32) -> i32 {
                 e.status()
             }
         },
-        Some(Command::Compound(..)) => not_supported("compound commands"),
+        Some(Command::Compound(cmd, redirects)) => {
+            compound::run_compound(cmd, redirects, last_status)
+        }
         Some(Command::FunctionDef(_)) => not_supported("function definitions"),
         None => 0,
     }
