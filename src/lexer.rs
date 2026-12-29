@@ -1,7 +1,12 @@
 //! Token recognition (POSIX.1-2017 XCU 2.3).
 //!
-//! Splits input into words, operators and newlines. Quoting, expansions and
-//! reserved words are handled by later stages / issues.
+//! Splits input into words, operators and newlines, then marks reserved words
+//! by position (see [`reserved`]). Quoting and expansions are handled by later
+//! stages / issues.
+
+mod reserved;
+
+pub use reserved::Reserved;
 
 /// Control and redirection operators (XCU 2.10.2 operator tokens).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,6 +77,8 @@ pub enum Token {
     IoNumber(String),
     Op(Op),
     Newline,
+    /// A word recognized as a reserved word in its position (XCU 2.4).
+    Reserved(Reserved),
 }
 
 fn match_operator(rest: &str) -> Option<(Op, usize)> {
@@ -122,7 +129,7 @@ pub fn tokenize(input: &str) -> Vec<Token> {
         i += c.len_utf8();
     }
     flush(&mut word, &mut tokens);
-    tokens
+    reserved::classify(tokens)
 }
 
 fn flush(word: &mut String, tokens: &mut Vec<Token>) {
