@@ -1,0 +1,53 @@
+//! Command execution (POSIX.1-2017 XCU 2.9).
+//!
+//! Only simple commands that name external utilities are supported so far;
+//! other constructs report an error until their issues are implemented.
+
+mod simple;
+
+use crate::parser::ast::{Command, List, ListItem};
+
+pub use simple::{ExecError, execute_simple};
+
+/// Executes a list and returns the exit status of the last command run.
+pub fn run_list(list: &List) -> i32 {
+    let mut status = 0;
+    for item in list {
+        status = run_item(item);
+    }
+    status
+}
+
+fn run_item(item: &ListItem) -> i32 {
+    let and_or = &item.and_or;
+    let pipeline = &and_or.first;
+    let unsupported = if item.is_async {
+        Some("asynchronous lists")
+    } else if !and_or.rest.is_empty() {
+        Some("AND-OR lists")
+    } else if pipeline.negated || pipeline.commands.len() != 1 {
+        Some("pipelines")
+    } else {
+        None
+    };
+    if let Some(what) = unsupported {
+        return not_supported(what);
+    }
+    match pipeline.commands.first() {
+        Some(Command::Simple(cmd)) => match execute_simple(cmd) {
+            Ok(status) => status,
+            Err(e) => {
+                eprintln!("oxsh: {e}");
+                e.status()
+            }
+        },
+        Some(Command::Compound(..)) => not_supported("compound commands"),
+        Some(Command::FunctionDef(_)) => not_supported("function definitions"),
+        None => 0,
+    }
+}
+
+fn not_supported(what: &str) -> i32 {
+    eprintln!("oxsh: {what}: not supported yet");
+    2
+}
