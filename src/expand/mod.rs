@@ -1,35 +1,58 @@
 //! Word expansion (XCU 2.6).
 //!
-//! Only the special parameter `?` is expanded so far; full parameter
-//! expansion arrives with #26 and quote removal with #35.
+//! Only the special parameter `?` and command substitution are expanded so
+//! far; full parameter expansion arrives with #26, field splitting with #33
+//! and quote removal with #35.
 
-/// Replaces each unquoted or double-quoted `$?` in `word` with `status`
-/// (XCU 2.5.2). Text inside single quotes and backslash-escaped `$` are
-/// left untouched.
-pub fn expand_exit_status(word: &str, status: i32) -> String {
+mod command_subst;
+
+use crate::lexer::{scan_backquote, scan_dollar_paren};
+
+/// Expands each unquoted or double-quoted `$?` (XCU 2.5.2), `$(...)` and
+/// `` `...` `` (XCU 2.6.3) in `word`; `status` is the value of `$?`, also in
+/// the substitution's subshell. Text inside single quotes and
+/// backslash-escaped characters are left untouched. `$((` is left for
+/// arithmetic expansion (#32).
+pub fn expand_word(word: &str, status: i32) -> String {
     let mut out = String::with_capacity(word.len());
-    let mut chars = word.chars().peekable();
     let mut in_single = false;
     let mut in_double = false;
-    while let Some(c) = chars.next() {
+    let mut i = 0;
+    while let Some(c) = word[i..].chars().next() {
+        let rest = &word[i..];
         match c {
             '\'' if !in_double => in_single = !in_single,
             '"' if !in_single => in_double = !in_double,
             '\\' if !in_single => {
-                out.push(c);
-                if let Some(next) = chars.next() {
-                    out.push(next);
-                }
+                let len = 1 + rest[1..].chars().next().map_or(0, char::len_utf8);
+                out.push_str(&rest[..len]);
+                i += len;
                 continue;
             }
-            '$' if !in_single && chars.peek() == Some(&'?') => {
-                chars.next();
+            '$' if !in_single && rest[1..].starts_with('?') => {
                 out.push_str(&status.to_string());
+                i += 2;
                 continue;
+            }
+            '$' if !in_single && rest[1..].starts_with('(') && !rest[2..].starts_with('(') => {
+                if let Some(len) = scan_dollar_paren(rest) {
+                    out.push_str(&command_subst::substitute(&rest[2..len - 1], status));
+                    i += len;
+                    continue;
+                }
+            }
+            '`' if !in_single => {
+                if let Some(len) = scan_backquote(rest) {
+                    let script = command_subst::unescape_backquoted(&rest[1..len - 1]);
+                    out.push_str(&command_subst::substitute(&script, status));
+                    i += len;
+                    continue;
+                }
             }
             _ => {}
         }
         out.push(c);
+        i += c.len_utf8();
     }
     out
 }
@@ -40,16 +63,24 @@ mod tests {
 
     #[test]
     fn issue_10_expands_dollar_question() {
-        assert_eq!(expand_exit_status("$?", 1), "1");
-        assert_eq!(expand_exit_status("a$?$?b", 127), "a127127b");
-        assert_eq!(expand_exit_status("\"$?\"", 3), "\"3\"");
+        assert_eq!(expand_word("$?", 1), "1");
+        assert_eq!(expand_word("a$?$?b", 127), "a127127b");
+        assert_eq!(expand_word("\"$?\"", 3), "\"3\"");
     }
 
     #[test]
     fn issue_10_leaves_quoted_and_escaped_alone() {
-        assert_eq!(expand_exit_status("'$?'", 1), "'$?'");
-        assert_eq!(expand_exit_status("\\$?", 1), "\\$?");
-        assert_eq!(expand_exit_status("$x", 1), "$x");
-        assert_eq!(expand_exit_status("\"'\"$?", 2), "\"'\"2");
+        assert_eq!(expand_word("'$?'", 1), "'$?'");
+        assert_eq!(expand_word("\\$?", 1), "\\$?");
+        assert_eq!(expand_word("$x", 1), "$x");
+        assert_eq!(expand_word("\"'\"$?", 2), "\"'\"2");
+    }
+
+    #[test]
+    fn issue_31_leaves_quoted_and_arithmetic_alone() {
+        assert_eq!(expand_word("'$(echo hi)'", 0), "'$(echo hi)'");
+        assert_eq!(expand_word("'`echo hi`'", 0), "'`echo hi`'");
+        assert_eq!(expand_word("\\$(x", 0), "\\$(x");
+        assert_eq!(expand_word("$((1))", 0), "$((1))");
     }
 }

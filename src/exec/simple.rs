@@ -9,7 +9,7 @@ use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
 
-use crate::expand::expand_exit_status;
+use crate::expand::expand_word;
 use crate::parser::ast::SimpleCommand;
 
 /// Search path used when `PATH` is unset.
@@ -108,7 +108,7 @@ pub fn spawn_simple(
     let words: Vec<String> = cmd
         .words
         .iter()
-        .map(|w| expand_exit_status(w, last_status))
+        .map(|w| expand_word(w, last_status))
         .collect();
     let Some((name, args)) = words.split_first() else {
         return Ok(None);

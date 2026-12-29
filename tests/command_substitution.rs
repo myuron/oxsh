@@ -1,0 +1,68 @@
+//! Integration tests for issue #31: command substitution (XCU 2.6.3).
+
+use std::process::{Command, Output};
+
+fn oxsh(script: &str) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_oxsh"))
+        .arg("-c")
+        .arg(script)
+        .current_dir(std::env::temp_dir())
+        .output()
+        .expect("failed to run oxsh")
+}
+
+fn check(script: &str, expected_stdout: &str, expected_status: i32) {
+    let o = oxsh(script);
+    assert_eq!(
+        String::from_utf8_lossy(&o.stdout),
+        expected_stdout,
+        "{script}"
+    );
+    assert_eq!(String::from_utf8_lossy(&o.stderr), "", "{script}");
+    assert_eq!(o.status.code(), Some(expected_status), "{script}");
+}
+
+#[test]
+fn issue_31_dollar_paren_substitutes_output() {
+    check("echo $(echo hi)", "hi\n", 0);
+    check("echo a$(echo b)c", "abc\n", 0);
+    check("echo $(echo a | tr a b)", "b\n", 0);
+}
+
+#[test]
+fn issue_31_trailing_newlines_removed() {
+    check("echo $(echo x; echo; echo)y", "xy\n", 0);
+}
+
+#[test]
+fn issue_31_nested_dollar_paren() {
+    check("echo $(echo $(echo nested))", "nested\n", 0);
+    check("echo $(echo `echo mix`)", "mix\n", 0);
+}
+
+#[test]
+fn issue_31_backquote_form() {
+    check("echo `echo back`", "back\n", 0);
+    check("echo `echo \\`echo inner\\``", "inner\n", 0);
+}
+
+#[test]
+fn issue_31_inherits_exit_status() {
+    check("false; echo $(echo $?)", "1\n", 0);
+    check("echo $(false)x; echo $?", "x\n0\n", 0);
+}
+
+#[test]
+fn issue_31_not_found_inside_substitution() {
+    let o = oxsh("echo $(nonexistent_cmd_x)z");
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "z\n");
+    assert!(!o.stderr.is_empty());
+    assert_eq!(o.status.code(), Some(0));
+}
+
+#[test]
+fn issue_31_unterminated_is_syntax_error() {
+    let o = oxsh("echo $(echo hi");
+    assert_eq!(o.stdout, b"");
+    assert_eq!(o.status.code(), Some(2));
+}

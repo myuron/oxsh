@@ -12,8 +12,10 @@
 //! except backslash-newline, which is removed as a line continuation.
 
 mod reserved;
+mod subst;
 
 pub use reserved::Reserved;
+pub use subst::{scan_backquote, scan_dollar_paren};
 
 /// Control and redirection operators (XCU 2.10.2 operator tokens).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -183,6 +185,19 @@ pub fn tokenize_partial(input: &str) -> (Vec<Token>, Option<LexError>) {
             i += len;
             continue;
         }
+        if c == '`' || (c == '$' && rest[1..].starts_with('(')) {
+            // Command substitution (XCU 2.3 rule 5): kept verbatim in the
+            // word up to its matching end.
+            let Some(len) = substitution_len(rest) else {
+                return (
+                    reserved::classify(tokens),
+                    Some(LexError::UnterminatedQuote),
+                );
+            };
+            word.push_str(&rest[..len]);
+            i += len;
+            continue;
+        }
         if c == '\\' {
             match rest[1..].chars().next() {
                 // Line continuation: removed entirely.
@@ -237,32 +252,54 @@ pub fn tokenize_partial(input: &str) -> (Vec<Token>, Option<LexError>) {
 
 /// Scans a double-quoted string starting at the opening `"` of `rest`,
 /// appending it (quotes included, line continuations removed) to `word`.
+/// Command substitutions inside it are kept verbatim.
 /// Returns the number of bytes consumed, or `None` if it is unterminated.
 fn scan_double_quoted(rest: &str, word: &mut String) -> Option<usize> {
     let mut out = String::from('"');
-    let mut chars = rest.char_indices().skip(1);
-    while let Some((idx, c)) = chars.next() {
+    let mut i = 1;
+    while let Some(c) = rest[i..].chars().next() {
         match c {
             '"' => {
                 out.push(c);
                 word.push_str(&out);
-                return Some(idx + 1);
+                return Some(i + 1);
             }
-            '\\' => match chars.next() {
+            '\\' => match rest[i + 1..].chars().next() {
                 // Line continuation: removed entirely.
-                Some((_, '\n')) => {}
+                Some('\n') => i += CONTINUATION.len(),
                 // The pair is kept verbatim (so an escaped `"` does not end
                 // the string); its meaning is applied at quote removal.
-                Some((_, next)) => {
+                Some(next) => {
                     out.push(c);
                     out.push(next);
+                    i += 1 + next.len_utf8();
                 }
                 None => return None,
             },
-            _ => out.push(c),
+            '`' | '$' => {
+                let len = substitution_len(&rest[i..])?;
+                out.push_str(&rest[i..i + len]);
+                i += len;
+            }
+            _ => {
+                out.push(c);
+                i += c.len_utf8();
+            }
         }
     }
     None
+}
+
+/// Returns the length of the command substitution (or lone `$`) at the start
+/// of `rest`, or `None` if a substitution is unterminated.
+fn substitution_len(rest: &str) -> Option<usize> {
+    if rest.starts_with('`') {
+        scan_backquote(rest)
+    } else if rest[1..].starts_with('(') {
+        scan_dollar_paren(rest)
+    } else {
+        Some(1)
+    }
 }
 
 fn flush(word: &mut String, tokens: &mut Vec<Token>) {
