@@ -1,8 +1,10 @@
 //! Token recognition (POSIX.1-2017 XCU 2.3).
 //!
 //! Splits input into words, operators and newlines, then marks reserved words
-//! by position (see [`reserved`]). Quoting and expansions are handled by later
-//! stages / issues.
+//! by position (see [`reserved`]). A backslash quotes the next character
+//! (XCU 2.2.1): the pair is kept verbatim in the word for quote removal, and
+//! backslash-newline is a line continuation that is removed. Other quoting and
+//! expansions are handled by later stages / issues.
 
 mod reserved;
 
@@ -81,11 +83,34 @@ pub enum Token {
     Reserved(Reserved),
 }
 
+/// Line continuation: backslash immediately followed by newline (XCU 2.2.1).
+const CONTINUATION: &str = "\\\n";
+
+/// Matches the longest operator at the start of `rest`, allowing line
+/// continuations between its characters. Returns the operator and the number
+/// of bytes consumed (including any continuations inside it).
 fn match_operator(rest: &str) -> Option<(Op, usize)> {
+    // Logical characters (continuations removed) and the byte offset just
+    // past each one. Operators are at most 3 characters long.
+    let mut logical = String::new();
+    let mut ends = Vec::new();
+    let mut i = 0;
+    while ends.len() < 3 {
+        if rest[i..].starts_with(CONTINUATION) {
+            i += CONTINUATION.len();
+            continue;
+        }
+        let Some(c) = rest[i..].chars().next() else {
+            break;
+        };
+        i += c.len_utf8();
+        logical.push(c);
+        ends.push(i);
+    }
     OPERATORS
         .iter()
-        .find(|(s, _)| rest.starts_with(s))
-        .map(|(s, op)| (*op, s.len()))
+        .find(|(s, _)| logical.starts_with(s))
+        .and_then(|(s, op)| ends.get(s.len() - 1).map(|&end| (*op, end)))
 }
 
 fn is_blank(c: char) -> bool {
@@ -99,6 +124,25 @@ pub fn tokenize(input: &str) -> Vec<Token> {
     let mut i = 0;
     while let Some(c) = input[i..].chars().next() {
         let rest = &input[i..];
+        if c == '\\' {
+            match rest[1..].chars().next() {
+                // Line continuation: removed entirely.
+                Some('\n') => i += CONTINUATION.len(),
+                // Escaped character: kept verbatim (for quote removal) and
+                // never treated as an operator, blank or comment start.
+                Some(next) => {
+                    word.push(c);
+                    word.push(next);
+                    i += 1 + next.len_utf8();
+                }
+                // A trailing backslash at end of input stays literal.
+                None => {
+                    word.push(c);
+                    i += 1;
+                }
+            }
+            continue;
+        }
         if let Some((op, len)) = match_operator(rest) {
             if !word.is_empty() {
                 let w = std::mem::take(&mut word);
@@ -246,6 +290,62 @@ mod tests {
         assert_eq!(
             tokenize("echo #x ; y\nz"),
             vec![w("echo"), Token::Newline, w("z")]
+        );
+    }
+
+    #[test]
+    fn issue_4_backslash_escapes_next_char() {
+        // The pair is kept verbatim; quote removal happens later.
+        assert_eq!(tokenize("echo \\$HOME"), vec![w("echo"), w("\\$HOME")]);
+        assert_eq!(
+            tokenize("echo \\#x a\\;b \\ c a\\|b"),
+            vec![w("echo"), w("\\#x"), w("a\\;b"), w("\\ c"), w("a\\|b")]
+        );
+        assert_eq!(tokenize("echo \\\\"), vec![w("echo"), w("\\\\")]);
+        assert_eq!(tokenize("\\あ"), vec![w("\\あ")]);
+        // A quoted digit is not an IO_NUMBER; a quoted `>` is not an operator.
+        assert_eq!(
+            tokenize("\\2>x 2\\>x"),
+            vec![w("\\2"), Token::Op(Op::Great), w("x"), w("2\\>x")]
+        );
+        // A quoted reserved word is an ordinary word.
+        assert_eq!(tokenize("\\if"), vec![w("\\if")]);
+    }
+
+    #[test]
+    fn issue_4_trailing_backslash_is_literal() {
+        assert_eq!(tokenize("echo a\\"), vec![w("echo"), w("a\\")]);
+    }
+
+    #[test]
+    fn issue_4_line_continuation() {
+        assert_eq!(tokenize("echo a\\\nb"), vec![w("echo"), w("ab")]);
+        assert_eq!(tokenize("ec\\\nho hi"), vec![w("echo"), w("hi")]);
+        assert_eq!(tokenize("echo \\\n\\\nx"), vec![w("echo"), w("x")]);
+        assert_eq!(tokenize("echo a\\\n"), vec![w("echo"), w("a")]);
+        // Continuations inside operators.
+        assert_eq!(
+            tokenize("a &\\\n& b"),
+            vec![w("a"), Token::Op(Op::AndIf), w("b")]
+        );
+        assert_eq!(
+            tokenize("x <\\\n<\\\n- y"),
+            vec![w("x"), Token::Op(Op::DLessDash), w("y")]
+        );
+        assert_eq!(
+            tokenize("2\\\n>x"),
+            vec![
+                Token::IoNumber("2".to_string()),
+                Token::Op(Op::Great),
+                w("x")
+            ]
+        );
+        // A continued reserved word is still recognized.
+        assert_eq!(tokenize("i\\\nf")[0], Token::Reserved(Reserved::If));
+        // A comment ends at the newline even after a backslash.
+        assert_eq!(
+            tokenize("echo a #c \\\nb"),
+            vec![w("echo"), w("a"), Token::Newline, w("b")]
         );
     }
 
