@@ -115,3 +115,43 @@ fn issue_8_not_executable_is_126() {
     assert_eq!(o.status.code(), Some(126));
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn issue_8_enoexec_file_runs_as_script() {
+    let dir = temp_dir("enoexec");
+    write_script(&dir.join("s"), "echo hi from script\n", 0o755);
+    let o = oxsh("./s", &dir);
+    assert_eq!(stdout(&o), "hi from script\n");
+    assert_eq!(stderr(&o), "");
+    assert_eq!(o.status.code(), Some(0));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn issue_8_enoexec_file_found_via_path_runs_as_script() {
+    let dir = temp_dir("enoexec-path");
+    write_script(&dir.join("s"), "echo hi from script\n", 0o755);
+    let path = format!(".:{}", std::env::var("PATH").unwrap_or_default());
+    let o = Command::new(env!("CARGO_BIN_EXE_oxsh"))
+        .arg("-c")
+        .arg("s")
+        .env("PATH", path)
+        .current_dir(&dir)
+        .output()
+        .expect("failed to run oxsh");
+    assert_eq!(stdout(&o), "hi from script\n");
+    assert_eq!(stderr(&o), "");
+    assert_eq!(o.status.code(), Some(0));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn issue_8_enoexec_empty_file_exits_0() {
+    let dir = temp_dir("enoexec-empty");
+    write_script(&dir.join("f"), "", 0o755);
+    let o = oxsh("./f", &dir);
+    assert_eq!(stdout(&o), "");
+    assert_eq!(stderr(&o), "");
+    assert_eq!(o.status.code(), Some(0));
+    let _ = fs::remove_dir_all(&dir);
+}

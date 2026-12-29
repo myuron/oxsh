@@ -90,8 +90,24 @@ fn search_candidates<'a>(path: &'a OsStr, name: &'a str) -> impl Iterator<Item =
     })
 }
 
+/// `ENOEXEC` ("Exec format error"); 8 on Linux, the BSDs and macOS.
+const ENOEXEC: i32 = 8;
+
 fn spawn(name: &str, program: &OsStr, args: &[String]) -> io::Result<i32> {
-    let status = Command::new(program).arg0(name).args(args).status()?;
+    match Command::new(program).arg0(name).args(args).status() {
+        Ok(status) => Ok(exit_code(status)),
+        // XCU 2.9.1.1: a file that execve rejects with ENOEXEC is run as a
+        // shell script, as if by a new shell invoked with the file as its
+        // operand.
+        Err(err) if err.raw_os_error() == Some(ENOEXEC) => run_as_script(program, args),
+        Err(err) => Err(err),
+    }
+}
+
+/// Runs `program` as a script by invoking this shell as `<self> program args...`.
+fn run_as_script(program: &OsStr, args: &[String]) -> io::Result<i32> {
+    let shell = std::env::current_exe()?;
+    let status = Command::new(shell).arg(program).args(args).status()?;
     Ok(exit_code(status))
 }
 
