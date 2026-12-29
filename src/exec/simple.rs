@@ -8,6 +8,7 @@ use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::PathBuf;
 use std::process::{Command, ExitStatus};
 
+use crate::expand::expand_exit_status;
 use crate::parser::ast::SimpleCommand;
 
 /// Search path used when `PATH` is unset.
@@ -52,14 +53,21 @@ impl fmt::Display for ExecError {
 impl std::error::Error for ExecError {}
 
 /// Executes a simple command and returns its exit status.
-pub fn execute_simple(cmd: &SimpleCommand) -> Result<i32, ExecError> {
+///
+/// `last_status` is the value of `$?` while expanding the words.
+pub fn execute_simple(cmd: &SimpleCommand, last_status: i32) -> Result<i32, ExecError> {
     if !cmd.assignments.is_empty() {
         return Err(ExecError::Unsupported("variable assignments"));
     }
     if !cmd.redirects.is_empty() {
         return Err(ExecError::Unsupported("redirections"));
     }
-    let Some((name, args)) = cmd.words.split_first() else {
+    let words: Vec<String> = cmd
+        .words
+        .iter()
+        .map(|w| expand_exit_status(w, last_status))
+        .collect();
+    let Some((name, args)) = words.split_first() else {
         return Ok(0);
     };
     if name.contains('/') {
