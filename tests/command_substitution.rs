@@ -66,3 +66,16 @@ fn issue_31_unterminated_is_syntax_error() {
     assert_eq!(o.stdout, b"");
     assert_eq!(o.status.code(), Some(2));
 }
+
+#[test]
+fn issue_31_substitution_in_pipeline_reads_pipe() {
+    let o = Command::new(env!("CARGO_BIN_EXE_oxsh"))
+        .arg("-c")
+        .arg("echo hi | echo $(cat)")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("failed to run oxsh");
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "hi\n");
+    assert_eq!(String::from_utf8_lossy(&o.stderr), "");
+    assert_eq!(o.status.code(), Some(0));
+}

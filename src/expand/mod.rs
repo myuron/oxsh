@@ -6,6 +6,8 @@
 
 mod command_subst;
 
+use std::os::fd::BorrowedFd;
+
 use crate::lexer::{scan_backquote, scan_dollar_paren};
 
 /// Expands each unquoted or double-quoted `$?` (XCU 2.5.2), `$(...)` and
@@ -14,6 +16,13 @@ use crate::lexer::{scan_backquote, scan_dollar_paren};
 /// backslash-escaped characters are left untouched. `$((` is left for
 /// arithmetic expansion (#32).
 pub fn expand_word(word: &str, status: i32) -> String {
+    expand_word_with_stdin(word, status, None)
+}
+
+/// Like [`expand_word`], but command substitutions read `stdin` instead of
+/// the shell's standard input. Used for pipeline stages, whose words are
+/// expanded once the stage's input pipe exists (XCU 2.9.2).
+pub fn expand_word_with_stdin(word: &str, status: i32, stdin: Option<BorrowedFd<'_>>) -> String {
     let mut out = String::with_capacity(word.len());
     let mut in_single = false;
     let mut in_double = false;
@@ -36,7 +45,7 @@ pub fn expand_word(word: &str, status: i32) -> String {
             }
             '$' if !in_single && rest[1..].starts_with('(') && !rest[2..].starts_with('(') => {
                 if let Some(len) = scan_dollar_paren(rest) {
-                    out.push_str(&command_subst::substitute(&rest[2..len - 1], status));
+                    out.push_str(&command_subst::substitute(&rest[2..len - 1], status, stdin));
                     i += len;
                     continue;
                 }
@@ -44,7 +53,7 @@ pub fn expand_word(word: &str, status: i32) -> String {
             '`' if !in_single => {
                 if let Some(len) = scan_backquote(rest) {
                     let script = command_subst::unescape_backquoted(&rest[1..len - 1]);
-                    out.push_str(&command_subst::substitute(&script, status));
+                    out.push_str(&command_subst::substitute(&script, status, stdin));
                     i += len;
                     continue;
                 }

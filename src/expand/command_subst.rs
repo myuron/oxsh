@@ -2,15 +2,17 @@
 //! substitute its standard output, minus trailing newlines.
 
 use std::io::{self, Read, Write};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, BorrowedFd};
 
 use crate::{exec, parser};
 
 /// Runs `script` in a subshell environment whose `$?` is `last_status` and
-/// returns its standard output with trailing newlines removed. Errors are
+/// returns its standard output with trailing newlines removed. `stdin`, when
+/// given, becomes the subshell's standard input (the pipe feeding the
+/// pipeline stage being expanded); otherwise the shell's is inherited. Errors are
 /// reported on stderr and yield an empty result.
-pub fn substitute(script: &str, last_status: i32) -> String {
-    match capture(script, last_status) {
+pub fn substitute(script: &str, last_status: i32, stdin: Option<BorrowedFd<'_>>) -> String {
+    match capture(script, last_status, stdin) {
         Ok(mut out) => {
             while out.last() == Some(&b'\n') {
                 out.pop();
@@ -41,7 +43,7 @@ pub fn unescape_backquoted(inner: &str) -> String {
     out
 }
 
-fn capture(script: &str, last_status: i32) -> io::Result<Vec<u8>> {
+fn capture(script: &str, last_status: i32, stdin: Option<BorrowedFd<'_>>) -> io::Result<Vec<u8>> {
     let (mut reader, writer) = io::pipe()?;
     // Anything still buffered would otherwise be written twice.
     io::stdout().flush()?;
@@ -54,7 +56,11 @@ fn capture(script: &str, last_status: i32) -> io::Result<Vec<u8>> {
     if pid == 0 {
         drop(reader);
         // SAFETY: dup2 on descriptors owned by this process.
-        let ok = unsafe { libc::dup2(writer.as_raw_fd(), libc::STDOUT_FILENO) } >= 0;
+        let mut ok = unsafe { libc::dup2(writer.as_raw_fd(), libc::STDOUT_FILENO) } >= 0;
+        if let Some(fd) = stdin {
+            // SAFETY: dup2 on descriptors owned by this process.
+            ok &= unsafe { libc::dup2(fd.as_raw_fd(), libc::STDIN_FILENO) } >= 0;
+        }
         drop(writer);
         let status = if ok { run(script, last_status) } else { 1 };
         let _ = io::stdout().flush();

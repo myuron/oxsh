@@ -3,13 +3,13 @@
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::io;
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
 
-use crate::expand::expand_word;
+use crate::expand::expand_word_with_stdin;
 use crate::parser::ast::SimpleCommand;
 
 /// Search path used when `PATH` is unset.
@@ -108,7 +108,7 @@ pub fn spawn_simple(
     let words: Vec<String> = cmd
         .words
         .iter()
-        .map(|w| expand_word(w, last_status))
+        .map(|w| expand_word_with_stdin(w, last_status, stdio.stdin.as_ref().map(AsFd::as_fd)))
         .collect();
     let Some((name, args)) = words.split_first() else {
         return Ok(None);
