@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
 
 use crate::expand::expand_exit_status;
+use crate::expand::glob::{expand_pathname, set_noglob};
 use crate::parser::ast::SimpleCommand;
 
 /// Search path used when `PATH` is unset.
@@ -78,10 +79,32 @@ impl StdIo {
 ///
 /// `last_status` is the value of `$?` while expanding the words.
 pub fn execute_simple(cmd: &SimpleCommand, last_status: i32) -> Result<i32, ExecError> {
+    if let Some(status) = set_option_stub(cmd)? {
+        return Ok(status);
+    }
     match spawn_simple(cmd, last_status, &StdIo::default())? {
         Some(child) => wait_child(child),
         None => Ok(0),
     }
+}
+
+/// Minimal stand-in for the `set` special built-in (#53) that only toggles
+/// `noglob` with `set -f` / `set +f`, so that pathname expansion (#34) can
+/// be switched off. Returns `None` if `cmd` is not a `set` command.
+fn set_option_stub(cmd: &SimpleCommand) -> Result<Option<i32>, ExecError> {
+    let Some((name, args)) = cmd.words.split_first() else {
+        return Ok(None);
+    };
+    if name != "set" || !cmd.assignments.is_empty() || !cmd.redirects.is_empty() {
+        return Ok(None);
+    }
+    if args.is_empty() || args.iter().any(|a| a != "-f" && a != "+f") {
+        return Err(ExecError::Unsupported("set"));
+    }
+    for arg in args {
+        set_noglob(arg == "-f");
+    }
+    Ok(Some(0))
 }
 
 /// Waits for `child` and returns its exit status.
@@ -108,7 +131,7 @@ pub fn spawn_simple(
     let words: Vec<String> = cmd
         .words
         .iter()
-        .map(|w| expand_exit_status(w, last_status))
+        .flat_map(|w| expand_pathname(&expand_exit_status(w, last_status)))
         .collect();
     let Some((name, args)) = words.split_first() else {
         return Ok(None);
