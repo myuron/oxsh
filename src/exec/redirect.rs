@@ -60,6 +60,18 @@ impl Redirections {
         Ok(Redirections { fds, min })
     }
 
+    /// Returns a close-on-exec duplicate of `fd` numbered above every
+    /// target, so that [`Redirections::apply`] cannot close it.
+    pub fn dup_above(&self, fd: &OwnedFd) -> io::Result<OwnedFd> {
+        // SAFETY: `fd` is a valid open descriptor borrowed for the call.
+        let new = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_DUPFD_CLOEXEC, self.min) };
+        if new < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: fcntl returned a new descriptor that nothing else owns.
+        Ok(unsafe { OwnedFd::from_raw_fd(new) })
+    }
+
     /// Whether some redirection targets descriptor `fd`.
     pub fn redirects(&self, fd: RawFd) -> bool {
         self.fds.iter().any(|(target, _)| *target == fd)

@@ -147,3 +147,22 @@ fn issue_16_restore_keeps_cloexec() {
     assert_eq!(stderr(&o), "");
     assert_eq!(o.status.code(), Some(0));
 }
+
+#[test]
+fn issue_16_redirect_in_pipeline_keeps_pipe() {
+    // XCU 2.9.2: a pipe end must survive redirections of other descriptors,
+    // whichever free number the shell's copy of it happened to get.
+    let dir = temp_dir("redir-in-pipe-fd");
+    for n in 3..=9 {
+        for (script, want) in [
+            (format!("echo x | cat {n}<f"), "x\n"),
+            (format!("echo x | cat {n}<f | cat"), "x\n"),
+            (format!("echo hi {n}</dev/null | cat"), "hi\n"),
+        ] {
+            let o = oxsh(&script, &dir);
+            assert_eq!(stdout(&o), want, "{script}");
+            assert_eq!(stderr(&o), "", "{script}");
+            assert_eq!(o.status.code(), Some(0), "{script}");
+        }
+    }
+}

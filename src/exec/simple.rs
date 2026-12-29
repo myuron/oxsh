@@ -159,10 +159,15 @@ fn unless_redirected(
 ) -> Result<Option<OwnedFd>, ExecError> {
     match fd {
         Some(fd) if !redirections.redirects(target) => {
-            fd.try_clone().map(Some).map_err(|err| ExecError::BadFd {
-                fd: target.into(),
-                err,
-            })
+            // A plain try_clone() may land on a redirection target and be
+            // closed by apply(); keep the copy above every target instead.
+            redirections
+                .dup_above(fd)
+                .map(Some)
+                .map_err(|err| ExecError::BadFd {
+                    fd: target.into(),
+                    err,
+                })
         }
         _ => Ok(None),
     }
