@@ -7,22 +7,23 @@ mod pipeline;
 mod simple;
 
 use crate::parser::ast::{Command, List, ListItem};
+use crate::vars::Variables;
 
 pub use simple::{ExecError, execute_simple};
 
 /// Executes a list and returns the exit status of the last command run.
 ///
 /// Each item sees the status of the previous one as `$?` (XCU 2.5.2); the
-/// first sees 0.
-pub fn run_list(list: &List) -> i32 {
+/// first sees 0. Assignments update `vars` (XCU 2.9.1).
+pub fn run_list(list: &List, vars: &mut Variables) -> i32 {
     let mut status = 0;
     for item in list {
-        status = run_item(item, status);
+        status = run_item(item, status, vars);
     }
     status
 }
 
-fn run_item(item: &ListItem, last_status: i32) -> i32 {
+fn run_item(item: &ListItem, last_status: i32, vars: &mut Variables) -> i32 {
     let and_or = &item.and_or;
     let pipeline = &and_or.first;
     let unsupported = if item.is_async {
@@ -35,7 +36,7 @@ fn run_item(item: &ListItem, last_status: i32) -> i32 {
     if let Some(what) = unsupported {
         return not_supported(what);
     }
-    let status = run_commands(&pipeline.commands, last_status);
+    let status = run_commands(&pipeline.commands, last_status, vars);
     // XCU 2.9.2: `!` yields the logical NOT of the pipeline's exit status.
     if pipeline.negated {
         i32::from(status == 0)
@@ -44,12 +45,12 @@ fn run_item(item: &ListItem, last_status: i32) -> i32 {
     }
 }
 
-fn run_commands(commands: &[Command], last_status: i32) -> i32 {
+fn run_commands(commands: &[Command], last_status: i32, vars: &mut Variables) -> i32 {
     if commands.len() > 1 {
-        return pipeline::run_pipeline(commands, last_status);
+        return pipeline::run_pipeline(commands, last_status, vars);
     }
     match commands.first() {
-        Some(Command::Simple(cmd)) => match execute_simple(cmd, last_status) {
+        Some(Command::Simple(cmd)) => match execute_simple(cmd, last_status, vars) {
             Ok(status) => status,
             Err(e) => {
                 eprintln!("oxsh: {e}");

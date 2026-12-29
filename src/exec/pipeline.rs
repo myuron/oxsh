@@ -10,6 +10,7 @@ use std::process::Child;
 
 use super::simple::{ExecError, StdIo, describe, spawn_simple, wait_child};
 use crate::parser::ast::Command;
+use crate::vars::Variables;
 
 /// A pipeline member that was started, or the status it ended with if it
 /// could not be started.
@@ -20,8 +21,9 @@ enum Member {
 
 /// Runs a multi-command pipeline and returns the status of its last command.
 ///
-/// `last_status` is the value of `$?` while expanding the words.
-pub fn run_pipeline(commands: &[Command], last_status: i32) -> i32 {
+/// `last_status` is the value of `$?` while expanding the words. Each
+/// member runs in its own environment, so assignments do not change `vars`.
+pub fn run_pipeline(commands: &[Command], last_status: i32, vars: &Variables) -> i32 {
     let mut members = Vec::with_capacity(commands.len());
     let mut stdin: Option<OwnedFd> = None;
     for (i, cmd) in commands.iter().enumerate() {
@@ -44,7 +46,7 @@ pub fn run_pipeline(commands: &[Command], last_status: i32) -> i32 {
             stdin: stdin.take(),
             stdout,
         };
-        let member = match spawn_member(cmd, last_status, &stdio) {
+        let member = match spawn_member(cmd, last_status, vars, &stdio) {
             Ok(Some(child)) => Member::Running(child),
             Ok(None) => Member::Done(0),
             Err(e) => {
@@ -63,10 +65,11 @@ pub fn run_pipeline(commands: &[Command], last_status: i32) -> i32 {
 fn spawn_member(
     cmd: &Command,
     last_status: i32,
+    vars: &Variables,
     stdio: &StdIo,
 ) -> Result<Option<Child>, ExecError> {
     match cmd {
-        Command::Simple(simple) => spawn_simple(simple, last_status, stdio),
+        Command::Simple(simple) => spawn_simple(simple, last_status, vars, stdio),
         Command::Compound(..) => Err(ExecError::Unsupported("compound commands")),
         Command::FunctionDef(_) => Err(ExecError::Unsupported("function definitions")),
     }

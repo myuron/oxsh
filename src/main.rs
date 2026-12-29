@@ -1,6 +1,7 @@
 use std::io::IsTerminal;
 use std::process::ExitCode;
 
+use oxsh::vars::Variables;
 use oxsh::{exec, parser, repl};
 
 fn main() -> ExitCode {
@@ -27,8 +28,9 @@ fn main() -> ExitCode {
         },
         _ => return usage(),
     };
+    let mut vars = Variables::from_env();
     let status = match parser::parse(&script) {
-        Ok(list) => exec::run_list(&list),
+        Ok(list) => exec::run_list(&list, &mut vars),
         Err(e) => {
             eprintln!("oxsh: {e}");
             2
