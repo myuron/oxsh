@@ -82,3 +82,36 @@ fn issue_16_redirect_only_command() {
     assert_eq!(o.status.code(), Some(2));
     assert!(stderr(&o).contains("cannot open nofile"));
 }
+
+#[test]
+fn issue_16_redirect_in_pipeline_first_command() {
+    let dir = temp_dir("redir-in-pipe-first");
+    let o = oxsh("cat < f | wc -l", &dir);
+    assert_eq!(stdout(&o).trim(), "2");
+    assert_eq!(stderr(&o), "");
+    assert_eq!(o.status.code(), Some(0));
+}
+
+#[test]
+fn issue_16_redirect_overrides_pipe_input() {
+    // XCU 2.9.2: the pipe is assigned before the command's own redirections.
+    let dir = temp_dir("redir-in-pipe-override");
+    for (script, want) in [
+        ("echo x | cat < g", "other\n"),
+        ("echo x | cat < f | wc -l", "2"),
+    ] {
+        let o = oxsh(script, &dir);
+        assert_eq!(stdout(&o).trim(), want.trim(), "{script}");
+        assert_eq!(stderr(&o), "", "{script}");
+        assert_eq!(o.status.code(), Some(0), "{script}");
+    }
+}
+
+#[test]
+fn issue_16_redirect_error_in_pipeline_member() {
+    let dir = temp_dir("redir-in-pipe-error");
+    let o = oxsh("cat < nosuch | echo ok", &dir);
+    assert_eq!(stdout(&o), "ok\n");
+    assert!(stderr(&o).contains("nosuch"), "{}", stderr(&o));
+    assert_eq!(o.status.code(), Some(0));
+}

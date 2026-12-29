@@ -60,6 +60,11 @@ impl Redirections {
         Ok(Redirections { fds, min })
     }
 
+    /// Whether some redirection targets descriptor `fd`.
+    pub fn redirects(&self, fd: RawFd) -> bool {
+        self.fds.iter().any(|(target, _)| *target == fd)
+    }
+
     /// Moves each file onto its target descriptor in the shell itself, so
     /// that commands started while the returned guard lives inherit them.
     /// Dropping the guard restores the previous descriptors.
