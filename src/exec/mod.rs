@@ -10,15 +10,18 @@ use crate::parser::ast::{Command, List, ListItem};
 pub use simple::{ExecError, execute_simple};
 
 /// Executes a list and returns the exit status of the last command run.
+///
+/// Each item sees the status of the previous one as `$?` (XCU 2.5.2); the
+/// first sees 0.
 pub fn run_list(list: &List) -> i32 {
     let mut status = 0;
     for item in list {
-        status = run_item(item);
+        status = run_item(item, status);
     }
     status
 }
 
-fn run_item(item: &ListItem) -> i32 {
+fn run_item(item: &ListItem, last_status: i32) -> i32 {
     let and_or = &item.and_or;
     let pipeline = &and_or.first;
     let unsupported = if item.is_async {
@@ -34,7 +37,7 @@ fn run_item(item: &ListItem) -> i32 {
         return not_supported(what);
     }
     match pipeline.commands.first() {
-        Some(Command::Simple(cmd)) => match execute_simple(cmd) {
+        Some(Command::Simple(cmd)) => match execute_simple(cmd, last_status) {
             Ok(status) => status,
             Err(e) => {
                 eprintln!("oxsh: {e}");
