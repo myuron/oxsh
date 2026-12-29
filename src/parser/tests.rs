@@ -326,6 +326,23 @@ fn issue_5_unterminated_quote_is_incomplete() {
 }
 
 #[test]
+fn issue_6_double_quotes_in_commands() {
+    assert_eq!(
+        parse("echo \"a; b\" \"x\\\"y\" && echo \"\\$\"").unwrap(),
+        vec![ListItem {
+            and_or: AndOr {
+                first: pipeline(vec![simple(&["echo", "\"a; b\"", "\"x\\\"y\""])]),
+                rest: vec![(AndOrOp::And, pipeline(vec![simple(&["echo", "\"\\$\""])]))],
+            },
+            is_async: false,
+        }]
+    );
+    let e = parse("echo \"abc").unwrap_err();
+    assert!(e.is_incomplete(), "{e}");
+    assert_eq!(e.to_string(), "Syntax error: Unterminated quoted string");
+}
+
+#[test]
 fn issue_5_unterminated_quote_after_complete_command() {
     // Commands before the bad quote are still returned; the error appears
     // only when parsing reaches it.
