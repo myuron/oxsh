@@ -93,3 +93,30 @@ fn issue_37_loop_cond_sees_previous_status() {
         0,
     );
 }
+
+#[test]
+fn issue_37_loops_in_pipelines() {
+    check(
+        "pipe-while",
+        "touch a; while test -e a; do echo x; rm a; done | cat",
+        "x\n",
+        0,
+    );
+    check(
+        "pipe-until",
+        "echo in | until true; do :; done; echo $?",
+        "0\n",
+        0,
+    );
+    check(
+        "pipe-while-none",
+        "while false; do :; done | cat; echo $?",
+        "0\n",
+        0,
+    );
+}
+
+#[test]
+fn issue_37_loop_without_iterations_resets_status() {
+    check("reset", "false; while false; do :; done; echo $?", "0\n", 0);
+}

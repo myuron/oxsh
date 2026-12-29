@@ -101,9 +101,19 @@ fn write_compound(out: &mut String, cmd: &CompoundCommand) -> Result<(), ExecErr
         CompoundCommand::Subshell(_) => Err(ExecError::Unsupported("subshells")),
         CompoundCommand::For { .. } => Err(ExecError::Unsupported("for loops")),
         CompoundCommand::Case { .. } => Err(ExecError::Unsupported("case")),
-        CompoundCommand::While { .. } => Err(ExecError::Unsupported("while loops")),
-        CompoundCommand::Until { .. } => Err(ExecError::Unsupported("until loops")),
+        CompoundCommand::While { cond, body } => write_loop(out, "while", cond, body),
+        CompoundCommand::Until { cond, body } => write_loop(out, "until", cond, body),
     }
+}
+
+fn write_loop(out: &mut String, keyword: &str, cond: &List, body: &List) -> Result<(), ExecError> {
+    out.push_str(keyword);
+    out.push('\n');
+    write_list(out, cond)?;
+    out.push_str("do\n");
+    write_list(out, body)?;
+    out.push_str("done");
+    Ok(())
 }
 
 #[cfg(test)]
@@ -127,6 +137,19 @@ mod tests {
         let original = parse(script).expect("parse");
         let reparsed = parse(&source).expect("reparse");
         assert_eq!(original, reparsed, "{source}");
+    }
+
+    #[test]
+    fn issue_37_while_until_source_reparses_to_same_ast() {
+        for script in [
+            "while ! a 'b c' && d || e | f; do g; until h; do i; done; done",
+            "until while a; do b; done; do if c; then d; fi; done",
+        ] {
+            let source = round_trip(script);
+            let original = parse(script).expect("parse");
+            let reparsed = parse(&source).expect("reparse");
+            assert_eq!(original, reparsed, "{source}");
+        }
     }
 
     #[test]
