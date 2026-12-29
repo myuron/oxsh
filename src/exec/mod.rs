@@ -3,6 +3,7 @@
 //! Only simple commands that name external utilities are supported so far;
 //! other constructs report an error until their issues are implemented.
 
+mod redirect;
 mod simple;
 
 use crate::parser::ast::{Command, List, ListItem};

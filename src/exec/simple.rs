@@ -8,6 +8,7 @@ use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::PathBuf;
 use std::process::{Command, ExitStatus};
 
+use super::redirect::Redirections;
 use crate::expand::expand_exit_status;
 use crate::parser::ast::SimpleCommand;
 
@@ -25,6 +26,10 @@ pub enum ExecError {
         err: io::Error,
         status: i32,
     },
+    /// A redirection target could not be opened (status 2).
+    Open { path: String, err: io::Error },
+    /// A file could not be moved onto the given descriptor (status 2).
+    BadFd { fd: i64, err: io::Error },
     /// The command uses a feature that is not implemented yet.
     Unsupported(&'static str),
 }
@@ -35,7 +40,7 @@ impl ExecError {
         match self {
             ExecError::NotFound(_) => 127,
             ExecError::Exec { status, .. } => *status,
-            ExecError::Unsupported(_) => 2,
+            ExecError::Open { .. } | ExecError::BadFd { .. } | ExecError::Unsupported(_) => 2,
         }
     }
 }
@@ -45,6 +50,8 @@ impl fmt::Display for ExecError {
         match self {
             ExecError::NotFound(name) => write!(f, "{name}: not found"),
             ExecError::Exec { name, err, .. } => write!(f, "{name}: {}", describe(err)),
+            ExecError::Open { path, err } => write!(f, "cannot open {path}: {}", describe(err)),
+            ExecError::BadFd { fd, err } => write!(f, "{fd}: {}", describe(err)),
             ExecError::Unsupported(what) => write!(f, "{what}: not supported yet"),
         }
     }
@@ -59,14 +66,14 @@ pub fn execute_simple(cmd: &SimpleCommand, last_status: i32) -> Result<i32, Exec
     if !cmd.assignments.is_empty() {
         return Err(ExecError::Unsupported("variable assignments"));
     }
-    if !cmd.redirects.is_empty() {
-        return Err(ExecError::Unsupported("redirections"));
-    }
     let words: Vec<String> = cmd
         .words
         .iter()
         .map(|w| expand_exit_status(w, last_status))
         .collect();
+    // XCU 2.9.1: redirections are performed after the words are expanded.
+    // The guard restores the shell's descriptors when the command ends.
+    let _redirected = Redirections::open(&cmd.redirects, last_status)?.apply()?;
     let Some((name, args)) = words.split_first() else {
         return Ok(0);
     };
