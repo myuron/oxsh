@@ -20,8 +20,8 @@ pub fn run_compound(cmd: &CompoundCommand, redirects: &[Redirect], last_status: 
         CompoundCommand::Subshell(_) => not_supported("subshells"),
         CompoundCommand::For { .. } => not_supported("for loops"),
         CompoundCommand::Case { .. } => not_supported("case"),
-        CompoundCommand::While { .. } => not_supported("while loops"),
-        CompoundCommand::Until { .. } => not_supported("until loops"),
+        CompoundCommand::While { cond, body } => run_loop(cond, body, true, last_status),
+        CompoundCommand::Until { cond, body } => run_loop(cond, body, false, last_status),
     }
 }
 
@@ -45,5 +45,21 @@ fn run_if(
     match else_part {
         Some(body) => run_list_from(body, status),
         None => 0,
+    }
+}
+
+/// XCU 2.9.4 "The while Loop" / "The until Loop": runs `body` while the
+/// status of `cond` is zero (`while`) or non-zero (`until`). The status is
+/// that of the last `body` run, or 0 if it never ran.
+fn run_loop(cond: &List, body: &List, run_while_zero: bool, last_status: i32) -> i32 {
+    let mut status = last_status;
+    let mut body_status = 0;
+    loop {
+        status = run_list_from(cond, status);
+        if (status == 0) != run_while_zero {
+            return body_status;
+        }
+        body_status = run_list_from(body, status);
+        status = body_status;
     }
 }
