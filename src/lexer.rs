@@ -6,7 +6,10 @@
 //! backslash-newline is a line continuation that is removed. Other quoting and
 //! expansions are handled by later stages / issues. Single quotes (XCU 2.2.2)
 //! make every enclosed character literal; the quotes are kept in the word for
-//! quote removal.
+//! quote removal. Inside double quotes (XCU 2.2.3) a backslash escapes only
+//! `$`, `` ` ``, `"`, `\` and newline; everything else (blanks, operators,
+//! `#`, `'`) is literal. The quotes and escape pairs are kept in the word,
+//! except backslash-newline, which is removed as a line continuation.
 
 mod reserved;
 
@@ -170,6 +173,16 @@ pub fn tokenize_partial(input: &str) -> (Vec<Token>, Option<LexError>) {
             i += len + 2;
             continue;
         }
+        if c == '"' {
+            let Some(len) = scan_double_quoted(rest, &mut word) else {
+                return (
+                    reserved::classify(tokens),
+                    Some(LexError::UnterminatedQuote),
+                );
+            };
+            i += len;
+            continue;
+        }
         if c == '\\' {
             match rest[1..].chars().next() {
                 // Line continuation: removed entirely.
@@ -220,6 +233,36 @@ pub fn tokenize_partial(input: &str) -> (Vec<Token>, Option<LexError>) {
     }
     flush(&mut word, &mut tokens);
     (reserved::classify(tokens), None)
+}
+
+/// Scans a double-quoted string starting at the opening `"` of `rest`,
+/// appending it (quotes included, line continuations removed) to `word`.
+/// Returns the number of bytes consumed, or `None` if it is unterminated.
+fn scan_double_quoted(rest: &str, word: &mut String) -> Option<usize> {
+    let mut out = String::from('"');
+    let mut chars = rest.char_indices().skip(1);
+    while let Some((idx, c)) = chars.next() {
+        match c {
+            '"' => {
+                out.push(c);
+                word.push_str(&out);
+                return Some(idx + 1);
+            }
+            '\\' => match chars.next() {
+                // Line continuation: removed entirely.
+                Some((_, '\n')) => {}
+                // The pair is kept verbatim (so an escaped `"` does not end
+                // the string); its meaning is applied at quote removal.
+                Some((_, next)) => {
+                    out.push(c);
+                    out.push(next);
+                }
+                None => return None,
+            },
+            _ => out.push(c),
+        }
+    }
+    None
 }
 
 fn flush(word: &mut String, tokens: &mut Vec<Token>) {
@@ -429,6 +472,64 @@ mod tests {
             LexError::UnterminatedQuote.to_string(),
             "Syntax error: Unterminated quoted string"
         );
+    }
+
+    #[test]
+    fn issue_6_double_quotes_keep_word_together() {
+        // `$VAR`, blanks and glob characters stay in one word for expansion.
+        assert_eq!(lex("echo \"$HOME *\""), vec![w("echo"), w("\"$HOME *\"")]);
+        // Operators, `#`, single quotes and newlines are literal.
+        assert_eq!(
+            lex("echo \"; | && # it's\" \"a\nb\""),
+            vec![w("echo"), w("\"; | && # it's\""), w("\"a\nb\"")]
+        );
+        // Quotes join with adjacent characters into one word.
+        assert_eq!(
+            lex("echo a\"#\"b \"\" 'x'\"y\""),
+            vec![w("echo"), w("a\"#\"b"), w("\"\""), w("'x'\"y\"")]
+        );
+        // A quoted digit is not an IO_NUMBER; a quoted reserved word is a word.
+        assert_eq!(
+            lex("\"2\">x \"if\""),
+            vec![w("\"2\""), Token::Op(Op::Great), w("x"), w("\"if\"")]
+        );
+        assert_eq!(lex("\"あ\"い"), vec![w("\"あ\"い")]);
+    }
+
+    #[test]
+    fn issue_6_double_quote_escapes() {
+        // `\"`, `\$`, `\\` and `` \` `` are kept verbatim; `\"` and `\\` do
+        // not end the string.
+        assert_eq!(
+            lex(r#"echo "a\"b" "\$x" "\\" "\`" "\\"x"#),
+            vec![
+                w("echo"),
+                w(r#""a\"b""#),
+                w(r#""\$x""#),
+                w(r#""\\""#),
+                w(r#""\`""#),
+                w(r#""\\"x"#),
+            ]
+        );
+        // Other backslashes are literal and kept as-is.
+        assert_eq!(lex(r#"echo "\a\'""#), vec![w("echo"), w(r#""\a\'""#)]);
+        // Backslash-newline is a line continuation and is removed.
+        assert_eq!(lex("echo \"a\\\nb\""), vec![w("echo"), w("\"ab\"")]);
+        // An escaped `"` outside quotes does not start a quoted string.
+        assert_eq!(lex("echo \\\"x # y\""), vec![w("echo"), w("\\\"x")]);
+    }
+
+    #[test]
+    fn issue_6_unterminated_double_quote() {
+        for input in ["echo \"abc", "echo \"a\nb\n", "\"", "echo \"a\\\"", "\"\\"] {
+            assert_eq!(
+                tokenize(input),
+                Err(LexError::UnterminatedQuote),
+                "{input:?}"
+            );
+        }
+        // A single quote inside double quotes does not need a partner.
+        assert_eq!(lex("\"'\""), vec![w("\"'\"")]);
     }
 
     #[test]
