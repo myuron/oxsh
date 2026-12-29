@@ -3,6 +3,7 @@
 //! Only simple commands that name external utilities are supported so far;
 //! other constructs report an error until their issues are implemented.
 
+mod pipeline;
 mod simple;
 
 use crate::parser::ast::{Command, List, ListItem};
@@ -28,13 +29,16 @@ fn run_item(item: &ListItem, last_status: i32) -> i32 {
         Some("asynchronous lists")
     } else if !and_or.rest.is_empty() {
         Some("AND-OR lists")
-    } else if pipeline.negated || pipeline.commands.len() != 1 {
-        Some("pipelines")
+    } else if pipeline.negated {
+        Some("pipeline negation")
     } else {
         None
     };
     if let Some(what) = unsupported {
         return not_supported(what);
+    }
+    if pipeline.commands.len() > 1 {
+        return pipeline::run_pipeline(&pipeline.commands, last_status);
     }
     match pipeline.commands.first() {
         Some(Command::Simple(cmd)) => match execute_simple(cmd, last_status) {
