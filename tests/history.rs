@@ -188,3 +188,25 @@ fn issue_85_histsize_limits_history() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `fc -s 1` naming itself re-executes itself; the nesting is bounded
+/// instead of overflowing the stack.
+#[test]
+fn issue_85_fc_s_recursion_is_bounded() {
+    let o = interactive("fc -s 1\necho hi\nfc -s 1\n", &[]);
+    assert_eq!(s(&o.stdout), "hi\n");
+    assert!(
+        s(&o.stderr).contains("oxsh: fc: called recursively too many times"),
+        "stderr: {}",
+        s(&o.stderr)
+    );
+    assert_eq!(o.status.code(), Some(2));
+}
+
+/// When the editor fails nothing is run and the `fc` command itself is not
+/// left in the history (XCU fc DESCRIPTION).
+#[test]
+fn issue_85_fc_failed_edit_leaves_no_history_entry() {
+    let o = interactive("echo a\nfc -e false\nfc -l\n", &[]);
+    assert_eq!(s(&o.stdout), "a\n1\techo a\n");
+}

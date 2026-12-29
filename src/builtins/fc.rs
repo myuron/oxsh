@@ -18,6 +18,12 @@ use crate::{exec, parser};
 /// Editor used when neither `-e` nor FCEDIT is given.
 const DEFAULT_EDITOR: &str = "ed";
 
+/// Deepest nesting of `fc` re-executing commands that run `fc` (as dash).
+const MAX_DEPTH: usize = 50;
+
+/// Current nesting of commands run by `fc`.
+static DEPTH: AtomicUsize = AtomicUsize::new(0);
+
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Options {
     list: bool,
@@ -58,10 +64,20 @@ fn run(args: &[String], last_status: i32) -> Result<i32, String> {
     } else {
         match edit(&history, &opts)? {
             Edited::Command(command) => command,
-            Edited::Failed(status) => return Ok(status),
+            Edited::Failed(status) => {
+                // Nothing is run, so the `fc` command is not kept either.
+                history::remove_newest();
+                return Ok(status);
+            }
         }
     };
-    Ok(execute(&command, last_status))
+    if DEPTH.load(Ordering::Relaxed) >= MAX_DEPTH {
+        return Err("called recursively too many times".to_string());
+    }
+    DEPTH.fetch_add(1, Ordering::Relaxed);
+    let status = execute(&command, last_status);
+    DEPTH.fetch_sub(1, Ordering::Relaxed);
+    Ok(status)
 }
 
 fn parse_options(args: &[String]) -> Result<Options, String> {

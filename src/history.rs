@@ -74,6 +74,11 @@ impl History {
         }
     }
 
+    /// Removes the newest command (an `fc` whose edit failed).
+    pub fn remove_newest(&mut self) {
+        self.entries.pop_back();
+    }
+
     /// Writes all commands to the history file, one per line.
     fn save(&self) -> std::io::Result<()> {
         let Some(file) = &self.file else {
@@ -154,6 +159,13 @@ pub fn snapshot() -> Option<History> {
 pub fn replace_newest(command: &str) {
     if let Some(history) = lock().as_mut() {
         history.replace_newest(command);
+    }
+}
+
+/// Removes the newest command, if history is active.
+pub fn remove_newest() {
+    if let Some(history) = lock().as_mut() {
+        history.remove_newest();
     }
 }
 
