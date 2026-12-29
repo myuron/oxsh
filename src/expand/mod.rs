@@ -2,7 +2,10 @@
 //!
 //! Only the special parameter `?` and command substitution are expanded so
 //! far; full parameter expansion arrives with #26, field splitting with #33
-//! and quote removal with #35.
+//! and quote removal with #35. Pathname expansion (#34) is in [`glob`].
+
+pub mod glob;
+pub mod pattern;
 
 mod command_subst;
 
