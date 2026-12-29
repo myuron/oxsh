@@ -3,6 +3,7 @@
 //! Only simple commands that name external utilities are supported so far;
 //! other constructs report an error until their issues are implemented.
 
+mod pipeline;
 mod simple;
 
 use std::process::Child;
@@ -68,13 +69,18 @@ impl Shell {
         let pipeline = &and_or.first;
         let unsupported = if !and_or.rest.is_empty() {
             Some("AND-OR lists")
-        } else if pipeline.negated || pipeline.commands.len() != 1 {
-            Some("pipelines")
+        } else if pipeline.negated {
+            Some("pipeline negation")
+        } else if item.is_async && pipeline.commands.len() > 1 {
+            Some("asynchronous pipelines")
         } else {
             None
         };
         if let Some(what) = unsupported {
             return not_supported(what);
+        }
+        if pipeline.commands.len() > 1 {
+            return pipeline::run_pipeline(&pipeline.commands, &self.params);
         }
         // XCU 2.9.3.1: without job control, an asynchronous list's standard
         // input is /dev/null. Job control (set -m) is not implemented, so

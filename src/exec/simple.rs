@@ -2,7 +2,9 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fmt;
+use std::fs::File;
 use std::io;
+use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::PathBuf;
@@ -80,6 +82,71 @@ pub fn execute_simple(
     params: &SpecialParams,
     mode: Mode,
 ) -> Result<Outcome, ExecError> {
+    match mode {
+        Mode::Foreground => match spawn_simple(cmd, params, &StdIo::default())? {
+            Some(child) => wait_child(child).map(Outcome::Exited),
+            None => Ok(Outcome::Exited(0)),
+        },
+        Mode::Background { null_stdin } => {
+            let stdio = StdIo {
+                stdin: if null_stdin {
+                    Some(dev_null().map_err(|err| exec_error("/dev/null", err, 2))?)
+                } else {
+                    None
+                },
+                stdout: None,
+            };
+            Ok(match spawn_simple(cmd, params, &stdio)? {
+                Some(child) => Outcome::Started(child),
+                None => Outcome::Exited(0),
+            })
+        }
+    }
+}
+
+/// Opens `/dev/null` for reading.
+fn dev_null() -> io::Result<OwnedFd> {
+    File::open("/dev/null").map(OwnedFd::from)
+}
+
+/// Standard input/output for a command; `None` inherits the shell's.
+#[derive(Debug, Default)]
+pub struct StdIo {
+    pub stdin: Option<OwnedFd>,
+    pub stdout: Option<OwnedFd>,
+}
+
+impl StdIo {
+    /// Applies the descriptors to `command`, duplicating them so that each
+    /// spawn attempt (PATH search, script fallback) gets its own copy.
+    fn apply(&self, command: &mut Command) -> io::Result<()> {
+        if let Some(fd) = &self.stdin {
+            command.stdin(Stdio::from(fd.try_clone()?));
+        }
+        if let Some(fd) = &self.stdout {
+            command.stdout(Stdio::from(fd.try_clone()?));
+        }
+        Ok(())
+    }
+}
+
+/// Waits for `child` and returns its exit status.
+pub fn wait_child(mut child: Child) -> Result<i32, ExecError> {
+    child
+        .wait()
+        .map(exit_code)
+        .map_err(|err| exec_error("wait", err, 1))
+}
+
+/// Starts a simple command with the given standard input/output without
+/// waiting for it. Returns `None` when there is no command word.
+///
+/// `params` supplies `$?` and `$!` while expanding the words.
+pub fn spawn_simple(
+    cmd: &SimpleCommand,
+    params: &SpecialParams,
+    stdio: &StdIo,
+) -> Result<Option<Child>, ExecError> {
     if !cmd.assignments.is_empty() {
         return Err(ExecError::Unsupported("variable assignments"));
     }
@@ -92,19 +159,20 @@ pub fn execute_simple(
         .map(|w| expand_special(w, params))
         .collect();
     let Some((name, args)) = words.split_first() else {
-        return Ok(Outcome::Exited(0));
+        return Ok(None);
     };
-    let spawn = |program: &OsStr| spawn(name, program, args, mode);
     if name.contains('/') {
-        return spawn(OsStr::new(name)).map_err(|err| exec_error(name, err, 126));
+        return spawn(name, OsStr::new(name), args, stdio)
+            .map(Some)
+            .map_err(|err| exec_error(name, err, 126));
     }
     let path = std::env::var_os("PATH").unwrap_or_else(|| OsString::from(DEFAULT_PATH));
     // Like dash, a candidate that exists but cannot be executed does not
     // stop the search; if nothing runs the status is still 127.
     let mut last_err = None;
     for candidate in search_candidates(&path, name) {
-        match spawn(candidate.as_os_str()) {
-            Ok(outcome) => return Ok(outcome),
+        match spawn(name, candidate.as_os_str(), args, stdio) {
+            Ok(child) => return Ok(Some(child)),
             Err(err) if is_missing(&err) => {}
             Err(err) => last_err = Some(err),
         }
@@ -126,34 +194,26 @@ fn search_candidates<'a>(path: &'a OsStr, name: &'a str) -> impl Iterator<Item =
 /// `ENOEXEC` ("Exec format error"); 8 on Linux, the BSDs and macOS.
 const ENOEXEC: i32 = 8;
 
-fn spawn(name: &str, program: &OsStr, args: &[String], mode: Mode) -> io::Result<Outcome> {
-    let mut cmd = Command::new(program);
-    cmd.arg0(name).args(args);
-    match launch(&mut cmd, mode) {
+fn spawn(name: &str, program: &OsStr, args: &[String], stdio: &StdIo) -> io::Result<Child> {
+    let mut command = Command::new(program);
+    command.arg0(name).args(args);
+    stdio.apply(&mut command)?;
+    match command.spawn() {
+        Ok(child) => Ok(child),
         // XCU 2.9.1.1: a file that execve rejects with ENOEXEC is run as a
         // shell script, as if by a new shell invoked with the file as its
         // operand.
-        Err(err) if err.raw_os_error() == Some(ENOEXEC) => run_as_script(program, args, mode),
-        result => result,
+        Err(err) if err.raw_os_error() == Some(ENOEXEC) => run_as_script(program, args, stdio),
+        Err(err) => Err(err),
     }
 }
 
 /// Runs `program` as a script by invoking this shell as `<self> program args...`.
-fn run_as_script(program: &OsStr, args: &[String], mode: Mode) -> io::Result<Outcome> {
-    let shell = std::env::current_exe()?;
-    launch(Command::new(shell).arg(program).args(args), mode)
-}
-
-fn launch(cmd: &mut Command, mode: Mode) -> io::Result<Outcome> {
-    match mode {
-        Mode::Foreground => Ok(Outcome::Exited(exit_code(cmd.status()?))),
-        Mode::Background { null_stdin } => {
-            if null_stdin {
-                cmd.stdin(Stdio::null());
-            }
-            Ok(Outcome::Started(cmd.spawn()?))
-        }
-    }
+fn run_as_script(program: &OsStr, args: &[String], stdio: &StdIo) -> io::Result<Child> {
+    let mut command = Command::new(std::env::current_exe()?);
+    command.arg(program).args(args);
+    stdio.apply(&mut command)?;
+    command.spawn()
 }
 
 /// Hidden first argument that makes oxsh print an error and exit; see
@@ -204,7 +264,7 @@ fn exec_error(name: &str, err: io::Error, found_status: i32) -> ExecError {
 }
 
 /// `strerror`-style text without Rust's " (os error N)" suffix.
-fn describe(err: &io::Error) -> String {
+pub(super) fn describe(err: &io::Error) -> String {
     let text = err.to_string();
     match text.find(" (os error ") {
         Some(i) => text[..i].to_string(),
