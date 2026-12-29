@@ -70,6 +70,20 @@ fn issue_41_subshell_options_isolated() {
     check("set-f-pipe", "touch f; set -f; (echo *) | cat", "*\n", 0);
 }
 
+/// Carrying `noglob` into the child must not reset `$?` before the user's
+/// first command runs.
+#[test]
+fn issue_41_subshell_noglob_keeps_last_status() {
+    check("noglob-q", "set -f; false; (echo $?)", "1\n", 0);
+    check("noglob-q-pipe", "set -f; false; (echo $?) | cat", "1\n", 0);
+    check(
+        "noglob-case-pipe",
+        "set -f; false; case $? in 1) echo one;; esac | cat",
+        "one\n",
+        0,
+    );
+}
+
 /// Acceptance criterion: `cd` in a subshell does not change the parent's
 /// directory. Needs the `cd` built-in (#63).
 #[test]

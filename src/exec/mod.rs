@@ -19,8 +19,9 @@ pub fn run_list(list: &List) -> i32 {
     run_list_from(list, 0)
 }
 
-/// Internal option that makes the shell run `<status> <script>` as a
-/// subshell whose first command sees `<status>` as `$?`. Used to run
+/// Internal option that makes the shell run `<status> <options> <script>` as a
+/// subshell whose first command sees `<status>` as `$?` and whose `set`
+/// options are the letters in `<options>` (only `f`). Used to run
 /// compound commands as pipeline members.
 pub const SUBSHELL_OPTION: &str = "--oxsh-subshell";
 
