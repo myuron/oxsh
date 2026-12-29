@@ -141,6 +141,16 @@ impl std::error::Error for LexError {}
 ///
 /// Returns [`LexError::UnterminatedQuote`] if the input ends inside quotes.
 pub fn tokenize(input: &str) -> Result<Vec<Token>, LexError> {
+    match tokenize_partial(input) {
+        (tokens, None) => Ok(tokens),
+        (_, Some(e)) => Err(e),
+    }
+}
+
+/// Like [`tokenize`], but on error also returns the tokens recognized before
+/// the point of the error, so a parser can still use the commands preceding
+/// it and report the error only when it gets there.
+pub fn tokenize_partial(input: &str) -> (Vec<Token>, Option<LexError>) {
     let mut tokens = Vec::new();
     let mut word = String::new();
     let mut i = 0;
@@ -150,7 +160,12 @@ pub fn tokenize(input: &str) -> Result<Vec<Token>, LexError> {
             // Single quotes: everything up to the next `'` is literal,
             // including backslashes and newlines. The quotes are kept in the
             // word for quote removal.
-            let len = rest[1..].find('\'').ok_or(LexError::UnterminatedQuote)?;
+            let Some(len) = rest[1..].find('\'') else {
+                return (
+                    reserved::classify(tokens),
+                    Some(LexError::UnterminatedQuote),
+                );
+            };
             word.push_str(&rest[..len + 2]);
             i += len + 2;
             continue;
@@ -204,7 +219,7 @@ pub fn tokenize(input: &str) -> Result<Vec<Token>, LexError> {
         i += c.len_utf8();
     }
     flush(&mut word, &mut tokens);
-    Ok(reserved::classify(tokens))
+    (reserved::classify(tokens), None)
 }
 
 fn flush(word: &mut String, tokens: &mut Vec<Token>) {

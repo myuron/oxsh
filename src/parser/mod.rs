@@ -9,7 +9,7 @@ mod tests;
 
 use std::fmt;
 
-use crate::lexer::{LexError, Op, Reserved, Token, tokenize};
+use crate::lexer::{LexError, Op, Reserved, Token, tokenize_partial};
 use ast::*;
 
 /// A syntax error.
@@ -128,7 +128,7 @@ fn redirect_kind(op: Op) -> Option<RedirectKind> {
 
 /// Parses a whole program into a single list.
 pub fn parse(input: &str) -> PResult<List> {
-    let mut parser = Parser::new(input)?;
+    let mut parser = Parser::new(input);
     let mut list = Vec::new();
     while let Some(mut cmd) = parser.parse_complete_command()? {
         list.append(&mut cmd);
@@ -140,16 +140,30 @@ pub fn parse(input: &str) -> PResult<List> {
 pub struct Parser {
     tokens: Vec<Token>,
     pos: usize,
+    /// Lexical error found just after the last token; reported when parsing
+    /// reaches the end of `tokens`.
+    lex_error: Option<LexError>,
 }
 
 impl Parser {
-    /// Tokenizes `input`; fails if the lexer rejects it.
-    pub fn new(input: &str) -> PResult<Self> {
-        Ok(Self::from_tokens(tokenize(input)?))
+    /// Tokenizes `input`. A lexical error is not reported here but by the
+    /// parse call that reaches its position, so the complete commands before
+    /// it can still be parsed.
+    pub fn new(input: &str) -> Self {
+        let (tokens, lex_error) = tokenize_partial(input);
+        Parser {
+            tokens,
+            pos: 0,
+            lex_error,
+        }
     }
 
     pub fn from_tokens(tokens: Vec<Token>) -> Self {
-        Parser { tokens, pos: 0 }
+        Parser {
+            tokens,
+            pos: 0,
+            lex_error: None,
+        }
     }
 
     /// Parses the next complete command (one line's worth of list), or
@@ -157,7 +171,10 @@ impl Parser {
     pub fn parse_complete_command(&mut self) -> PResult<Option<List>> {
         self.skip_newlines();
         if self.peek().is_none() {
-            return Ok(None);
+            return match self.lex_error {
+                Some(e) => Err(ParseError::Lex(e)),
+                None => Ok(None),
+            };
         }
         let mut list = Vec::new();
         loop {
@@ -165,6 +182,7 @@ impl Parser {
             let is_async = match self.peek() {
                 Some(Token::Op(Op::Semi)) => false,
                 Some(Token::Op(Op::Amp)) => true,
+                None if self.lex_error.is_some() => return Err(self.unexpected(None)),
                 None | Some(Token::Newline) => {
                     list.push(ListItem {
                         and_or,
@@ -176,6 +194,9 @@ impl Parser {
             };
             self.pos += 1;
             list.push(ListItem { and_or, is_async });
+            if self.peek().is_none() && self.lex_error.is_some() {
+                return Err(self.unexpected(None));
+            }
             if matches!(self.peek(), None | Some(Token::Newline)) {
                 break;
             }
@@ -219,7 +240,12 @@ impl Parser {
     fn unexpected(&self, expecting: Option<&str>) -> ParseError {
         let expecting = expecting.map(str::to_string);
         let found = match self.peek() {
-            None => return ParseError::Incomplete { expecting },
+            None => {
+                return match self.lex_error {
+                    Some(e) => ParseError::Lex(e),
+                    None => ParseError::Incomplete { expecting },
+                };
+            }
             Some(Token::Word(w)) | Some(Token::IoNumber(w)) => format!("\"{w}\""),
             Some(Token::Op(op)) => format!("\"{}\"", op_str(*op)),
             Some(Token::Reserved(r)) => format!("\"{}\"", r.as_str()),
@@ -431,7 +457,7 @@ impl Parser {
         self.pos += 1; // `for`
         let var = match self.peek() {
             Some(Token::Word(w)) if is_name(w) => w.clone(),
-            None => return Err(ParseError::Incomplete { expecting: None }),
+            None => return Err(self.unexpected(None)),
             Some(_) => return Err(ParseError::BadForVar),
         };
         self.pos += 1;

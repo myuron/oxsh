@@ -302,7 +302,7 @@ fn issue_7_incomplete_input() {
 
 #[test]
 fn issue_7_complete_command_by_line() {
-    let mut p = Parser::new("echo a; echo b\nls\n").unwrap();
+    let mut p = Parser::new("echo a; echo b\nls\n");
     assert_eq!(
         p.parse_complete_command().unwrap(),
         Some(list(&[&["echo", "a"], &["echo", "b"]]))
@@ -318,10 +318,28 @@ fn issue_5_unterminated_quote_is_incomplete() {
         assert!(e.is_incomplete(), "{input:?}: {e}");
         assert_eq!(e.to_string(), "Syntax error: Unterminated quoted string");
     }
-    assert!(Parser::new("echo 'x").is_err());
     // A backslash inside single quotes is literal and does not escape `'`.
     assert_eq!(
         parse("echo 'a\\' b").unwrap(),
         list(&[&["echo", "'a\\'", "b"]])
     );
+}
+
+#[test]
+fn issue_5_unterminated_quote_after_complete_command() {
+    // Commands before the bad quote are still returned; the error appears
+    // only when parsing reaches it.
+    let mut p = Parser::new("echo a\necho 'b");
+    assert_eq!(
+        p.parse_complete_command().unwrap(),
+        Some(list(&[&["echo", "a"]]))
+    );
+    let e = p.parse_complete_command().unwrap_err();
+    assert!(e.is_incomplete(), "{e}");
+    assert_eq!(e.to_string(), "Syntax error: Unterminated quoted string");
+    // Inside a construct, the lex error takes precedence over EOF.
+    for input in ["echo a && echo 'b", "if true; then echo 'b", "for 'x", "'"] {
+        let e = Parser::new(input).parse_complete_command().unwrap_err();
+        assert_eq!(e, ParseError::Lex(LexError::UnterminatedQuote), "{input:?}");
+    }
 }
