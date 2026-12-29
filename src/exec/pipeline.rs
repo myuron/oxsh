@@ -14,6 +14,7 @@ use std::process::Child;
 use super::SUBSHELL_OPTION;
 use super::simple::{ExecError, StdIo, describe, spawn_simple, wait_child};
 use super::source::compound_source;
+use crate::expand::glob::noglob;
 use crate::parser::ast::{Command, CompoundCommand, Redirect};
 
 /// A pipeline member that was started, or the status it ended with if it
@@ -79,7 +80,7 @@ fn spawn_member(
     }
 }
 
-/// Starts `<self> --oxsh-subshell <$?> <source>` to run a compound command.
+/// Starts `<self> --oxsh-subshell <$?> <options> <source>` to run a compound command.
 fn spawn_compound(
     cmd: &CompoundCommand,
     redirects: &[Redirect],
@@ -90,12 +91,28 @@ fn spawn_compound(
         return Err(ExecError::Unsupported("redirections"));
     }
     let source = compound_source(cmd)?;
+    spawn_shell(&source, last_status, stdio)
+}
+
+/// Starts `<self> --oxsh-subshell <$?> <options> <source>`: a child copy of the shell
+/// that runs `source` in a subshell environment (XCU 2.12).
+pub(super) fn spawn_shell(
+    source: &str,
+    last_status: i32,
+    stdio: &StdIo,
+) -> Result<Child, ExecError> {
+    // The child starts with default options; carry over the ones that are
+    // set (XCU 2.12: the subshell environment is a copy of this one). They
+    // are passed as a separate operand so that `$?` is not reset by running
+    // a `set` command before `source`.
+    let options = if noglob() { "f" } else { "" };
     let spawn = || -> io::Result<Child> {
         let mut command = std::process::Command::new(std::env::current_exe()?);
         command
             .arg(SUBSHELL_OPTION)
             .arg(last_status.to_string())
-            .arg(&source);
+            .arg(options)
+            .arg(source);
         stdio.apply(&mut command)?;
         command.spawn()
     };
