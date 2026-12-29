@@ -1,6 +1,6 @@
 ---
 name: posix-check
-description: oxsh の挙動を POSIX 仕様と参照シェル（dash）と比べて検証する手順。実装した機能が POSIX 準拠かを確かめるとき、仕様の解釈に迷ったとき、エッジケースを洗い出すときに使う。
+description: oxsh の挙動を POSIX 仕様と dash と比べて検証する手順。実装した機能の準拠確認、仕様の解釈、エッジケースの洗い出しに使う。
 argument-hint: [機能名 または issue-number]
 ---
 
@@ -8,35 +8,21 @@ argument-hint: [機能名 または issue-number]
 
 対象: $ARGUMENTS
 
-## 手順
-
-1. **仕様の確認**: 対象 issue の「仕様参照」にある POSIX.1-2017 XCU の節を読む（https://pubs.opengroup.org/onlinepubs/9699919799/utilities/V3_chap02.html 、組み込みは https://pubs.opengroup.org/onlinepubs/9699919799/utilities/<name>.html ）。
-2. **ケースの洗い出し**: 正常系に加え、次の観点でケースを作る。
-   - 空文字列・未設定変数・空白や改行を含む値
-   - クォートの有無（`"$x"` と `$x`）
-   - エラー時の stderr と終了ステータス
-   - 他の機能との組み合わせ（パイプライン内、サブシェル内、関数内、リダイレクト付き）
-   - 対話・非対話の違いが仕様にある場合はその両方
-3. **比較実行**: 各ケースを dash と oxsh の両方で実行し、stdout・stderr・終了ステータスを比べる。
-
-```sh
-nix develop -c dash -c '<script>'; echo "exit=$?"
-./target/debug/oxsh -c '<script>'; echo "exit=$?"
-```
-
-   エラーメッセージの文言はシェルごとに違ってよい。比べるのは「stderr に出るかどうか」と終了ステータス。
-4. **判定**: 差異ごとに、POSIX 上 oxsh が誤りか、実装定義（unspecified / implementation-defined）で許容されるかを判断する。
+1. 仕様: issue の「仕様参照」の節を読む。シェル言語は https://pubs.opengroup.org/onlinepubs/9699919799/utilities/V3_chap02.html 、組み込みは `.../utilities/<name>.html`。ページ全体を読まず、該当節だけを確認する。
+2. ケースの洗い出し: 正常系に加え、空文字列・未設定変数・空白や改行を含む値、クォートの有無、エラー時の stderr と終了ステータス、他機能との組み合わせ（パイプライン・サブシェル・関数・リダイレクト）。
+3. 比較: ケースを `%%` だけの行で区切ったファイルに書き、`scripts/agent/posix-compare.sh -f <file>` で実行する（ファイルはスクラッチ領域か `/tmp` に置き、リポジトリに入れない）。出力は不一致だけなので、そのまま判定に使う。
+4. 判定: エラーメッセージの文言の違いは問わない。不一致ごとに、oxsh の誤り（bug）か、仕様上の実装定義（implementation-defined）か、dash 固有（dash-specific）かを判断する。
 
 ## 報告形式
 
 ```
 target: <機能 / issue 番号>
-cases: <実行したケース数>
+cases: <ケース数>
 mismatches:
   - script: '<script>'
     dash: <stdout / stderr有無 / exit>
     oxsh: <stdout / stderr有無 / exit>
     verdict: bug | implementation-defined | dash-specific
-    spec: <根拠となる節>
+    spec: <根拠の節>
 suggested_tests: <統合テストに追加すべきケース>
 ```
