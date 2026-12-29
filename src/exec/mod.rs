@@ -6,7 +6,7 @@
 mod pipeline;
 mod simple;
 
-use crate::parser::ast::{Command, List, ListItem};
+use crate::parser::ast::{AndOr, AndOrOp, Command, List, ListItem, Pipeline};
 use crate::vars::Variables;
 
 pub use simple::{ExecError, execute_simple};
@@ -24,18 +24,30 @@ pub fn run_list(list: &List, vars: &mut Variables) -> i32 {
 }
 
 fn run_item(item: &ListItem, last_status: i32, vars: &mut Variables) -> i32 {
-    let and_or = &item.and_or;
-    let pipeline = &and_or.first;
-    let unsupported = if item.is_async {
-        Some("asynchronous lists")
-    } else if !and_or.rest.is_empty() {
-        Some("AND-OR lists")
-    } else {
-        None
-    };
-    if let Some(what) = unsupported {
-        return not_supported(what);
+    if item.is_async {
+        return not_supported("asynchronous lists");
     }
+    run_and_or(&item.and_or, last_status, vars)
+}
+
+/// Runs an AND-OR list left to right (XCU 2.9.3): each `&&` / `||` operand
+/// runs only if the status so far is zero / non-zero, and a skipped operand
+/// leaves the status unchanged.
+fn run_and_or(and_or: &AndOr, last_status: i32, vars: &mut Variables) -> i32 {
+    let mut status = run_pipeline(&and_or.first, last_status, vars);
+    for (op, pipeline) in &and_or.rest {
+        let run = match op {
+            AndOrOp::And => status == 0,
+            AndOrOp::Or => status != 0,
+        };
+        if run {
+            status = run_pipeline(pipeline, status, vars);
+        }
+    }
+    status
+}
+
+fn run_pipeline(pipeline: &Pipeline, last_status: i32, vars: &mut Variables) -> i32 {
     let status = run_commands(&pipeline.commands, last_status, vars);
     // XCU 2.9.2: `!` yields the logical NOT of the pipeline's exit status.
     if pipeline.negated {
