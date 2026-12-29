@@ -114,6 +114,22 @@ fn issue_85_fc_without_history_is_an_error() {
     assert_eq!(o.status.code(), Some(2));
 }
 
+/// A built-in in a pipeline is still found (XCU 2.9.1.1); it runs in a
+/// child shell, where history is not active.
+#[test]
+fn issue_85_fc_in_pipeline_is_a_builtin() {
+    let o = Command::new(env!("CARGO_BIN_EXE_oxsh"))
+        .args(["-c", "true | fc -l; echo st=$?; fc -l | cat; echo st=$?"])
+        .output()
+        .expect("run oxsh");
+    assert_eq!(s(&o.stdout), "st=2\nst=0\n");
+    assert_eq!(
+        s(&o.stderr),
+        "oxsh: fc: history not active\noxsh: fc: history not active\n"
+    );
+    assert_eq!(o.status.code(), Some(0));
+}
+
 #[test]
 fn issue_85_fc_edits_with_editor() {
     let dir = test_dir("issue85-edit");
@@ -144,6 +160,11 @@ fn issue_85_histfile_saves_and_restores_history() {
         std::fs::read_to_string(&file).expect("read HISTFILE"),
         "echo a\necho a=b\necho c\n"
     );
+    let mode = std::fs::metadata(&file)
+        .expect("stat HISTFILE")
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600, "a new HISTFILE is private");
     let o = interactive("fc -l\n", &[("HISTFILE", &file)]);
     assert_eq!(s(&o.stdout), "1\techo a\n2\techo a=b\n3\techo c\n");
     let _ = std::fs::remove_dir_all(&dir);

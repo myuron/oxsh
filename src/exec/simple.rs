@@ -132,6 +132,14 @@ pub fn spawn_simple(
     spawn_words(&expand_words(cmd, last_status)?, stdio)
 }
 
+/// Whether the command name of `cmd`, once expanded, is a built-in.
+pub fn names_builtin(cmd: &SimpleCommand, last_status: i32) -> Result<bool, ExecError> {
+    let words = expand_words(cmd, last_status)?;
+    Ok(words
+        .first()
+        .is_some_and(|name| builtins::find(name).is_some()))
+}
+
 /// Expands the words of a simple command, rejecting the parts that are not
 /// implemented yet.
 fn expand_words(cmd: &SimpleCommand, last_status: i32) -> Result<Vec<String>, ExecError> {

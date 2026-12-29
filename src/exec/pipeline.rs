@@ -4,7 +4,7 @@
 //! output of each connected to the standard input of the next. The exit
 //! status of the pipeline is that of the last command.
 //!
-//! A compound command in a pipeline runs in a subshell environment
+//! A compound command or built-in in a pipeline runs in a subshell environment
 //! (XCU 2.12): a child copy of this shell is started on its source text.
 
 use std::io;
@@ -12,9 +12,9 @@ use std::os::fd::OwnedFd;
 use std::process::Child;
 
 use super::SUBSHELL_OPTION;
-use super::simple::{ExecError, StdIo, describe, spawn_simple, wait_child};
-use super::source::compound_source;
-use crate::parser::ast::{Command, CompoundCommand, Redirect};
+use super::simple::{ExecError, StdIo, describe, names_builtin, spawn_simple, wait_child};
+use super::source::{compound_source, simple_source};
+use crate::parser::ast::Command;
 
 /// A pipeline member that was started, or the status it ended with if it
 /// could not be started.
@@ -71,31 +71,31 @@ fn spawn_member(
     stdio: &StdIo,
 ) -> Result<Option<Child>, ExecError> {
     match cmd {
+        // A built-in cannot run in this process while the other members run
+        // concurrently, so it runs in a child copy of the shell (XCU 2.12).
+        Command::Simple(simple) if names_builtin(simple, last_status)? => {
+            spawn_subshell(&simple_source(simple)?, last_status, stdio).map(Some)
+        }
         Command::Simple(simple) => spawn_simple(simple, last_status, stdio),
         Command::Compound(compound, redirects) => {
-            spawn_compound(compound, redirects, last_status, stdio).map(Some)
+            if !redirects.is_empty() {
+                return Err(ExecError::Unsupported("redirections"));
+            }
+            spawn_subshell(&compound_source(compound)?, last_status, stdio).map(Some)
         }
         Command::FunctionDef(_) => Err(ExecError::Unsupported("function definitions")),
     }
 }
 
-/// Starts `<self> --oxsh-subshell <$?> <source>` to run a compound command.
-fn spawn_compound(
-    cmd: &CompoundCommand,
-    redirects: &[Redirect],
-    last_status: i32,
-    stdio: &StdIo,
-) -> Result<Child, ExecError> {
-    if !redirects.is_empty() {
-        return Err(ExecError::Unsupported("redirections"));
-    }
-    let source = compound_source(cmd)?;
+/// Starts `<self> --oxsh-subshell <$?> <source>` to run `source` in a
+/// subshell environment.
+fn spawn_subshell(source: &str, last_status: i32, stdio: &StdIo) -> Result<Child, ExecError> {
     let spawn = || -> io::Result<Child> {
         let mut command = std::process::Command::new(std::env::current_exe()?);
         command
             .arg(SUBSHELL_OPTION)
             .arg(last_status.to_string())
-            .arg(&source);
+            .arg(source);
         stdio.apply(&mut command)?;
         command.spawn()
     };

@@ -6,6 +6,8 @@
 //! an interactive shell; [`init`] activates it.
 
 use std::collections::VecDeque;
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
 
@@ -82,7 +84,15 @@ impl History {
             text.push_str(entry);
             text.push('\n');
         }
-        std::fs::write(file, text)
+        // Created readable by the owner only, as the commands may contain
+        // secrets; the mode of an existing file is left alone.
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(file)
+            .and_then(|mut f| f.write_all(text.as_bytes()))
     }
 }
 
