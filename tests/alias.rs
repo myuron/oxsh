@@ -153,3 +153,13 @@ fn issue_43_alias_rejects_invalid_name() {
         1,
     );
 }
+
+#[test]
+fn issue_43_alias_in_if_pipeline_member() {
+    check(
+        "alias say=echo\nif true; then say hi; fi | cat",
+        "hi\n",
+        "",
+        0,
+    );
+}

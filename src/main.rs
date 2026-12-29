@@ -14,6 +14,7 @@ fn main() -> ExitCode {
             return exit(repl::run(interactive));
         }
         Some("-i") if args.len() == 2 => return exit(repl::run(true)),
+        Some(exec::SUBSHELL_OPTION) => return exit(run_subshell(&args[2..])),
         Some("-c") => match args.get(2) {
             Some(script) => script.clone(),
             None => return usage(),
@@ -27,14 +28,15 @@ fn main() -> ExitCode {
         },
         _ => return usage(),
     };
-    exit(run_script(&script))
+    exit(run_script(&script, 0))
 }
 
 /// Parses and runs one complete command at a time, so that an alias
 /// defined by one command applies to the commands after it (XCU 2.3.1).
-fn run_script(script: &str) -> i32 {
+/// The first command sees `last_status` as `$?`.
+fn run_script(script: &str, last_status: i32) -> i32 {
     let mut parser = parser::Parser::new(script);
-    let mut status = 0;
+    let mut status = last_status;
     loop {
         match parser.parse_complete_command() {
             Ok(Some(list)) => status = exec::run_list_after(&list, status),
@@ -45,6 +47,16 @@ fn run_script(script: &str) -> i32 {
             }
         }
     }
+}
+
+/// Runs the `<status> <script>` operands of [`exec::SUBSHELL_OPTION`].
+fn run_subshell(args: &[String]) -> i32 {
+    let [status, script] = args else {
+        eprintln!("oxsh: {}: bad arguments", exec::SUBSHELL_OPTION);
+        return 2;
+    };
+    let last_status = status.parse().unwrap_or(0);
+    run_script(script, last_status)
 }
 
 fn exit(status: i32) -> ExitCode {
