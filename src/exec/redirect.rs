@@ -99,8 +99,8 @@ impl Redirections {
 /// Restores the descriptors replaced by [`Redirections::apply`] on drop.
 #[derive(Debug)]
 pub struct Applied {
-    /// Each replaced target and a copy of what it held (`None` if closed).
-    saved: Vec<(RawFd, Option<OwnedFd>)>,
+    /// Each replaced target and what it held (`None` if closed).
+    saved: Vec<(RawFd, Option<Saved>)>,
     /// Kept open until restore so their numbers are not reused meanwhile.
     _sources: Vec<OwnedFd>,
 }
@@ -111,28 +111,50 @@ impl Drop for Applied {
             // SAFETY: plain descriptor operations on integers we manage.
             unsafe {
                 match saved {
-                    Some(fd) => libc::dup2(fd.as_raw_fd(), target),
-                    None => libc::close(target),
-                };
+                    // dup2 clears FD_CLOEXEC; put the original flags back so
+                    // the shell's own close-on-exec descriptors stay so.
+                    Some(s) => {
+                        if libc::dup2(s.fd.as_raw_fd(), target) >= 0 {
+                            libc::fcntl(target, libc::F_SETFD, s.flags);
+                        }
+                    }
+                    None => {
+                        libc::close(target);
+                    }
+                }
             }
         }
     }
 }
 
-/// Saves a close-on-exec copy of `fd`, or `None` if `fd` is not open.
-fn save(fd: RawFd, min: RawFd) -> io::Result<Option<OwnedFd>> {
+/// A descriptor replaced by a redirection: a close-on-exec copy of what it
+/// held and its original descriptor flags (`FD_CLOEXEC`).
+#[derive(Debug)]
+struct Saved {
+    fd: OwnedFd,
+    flags: libc::c_int,
+}
+
+/// Saves a copy of `fd` and its flags, or `None` if `fd` is not open.
+fn save(fd: RawFd, min: RawFd) -> io::Result<Option<Saved>> {
+    // SAFETY: F_GETFD on an integer descriptor; no memory effects.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+    if flags < 0 {
+        let err = io::Error::last_os_error();
+        return if err.raw_os_error() == Some(libc::EBADF) {
+            Ok(None)
+        } else {
+            Err(err)
+        };
+    }
     // SAFETY: F_DUPFD_CLOEXEC on an integer descriptor; no memory effects.
     let new = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, min) };
     if new >= 0 {
         // SAFETY: fcntl returned a new descriptor that nothing else owns.
-        return Ok(Some(unsafe { OwnedFd::from_raw_fd(new) }));
+        let fd = unsafe { OwnedFd::from_raw_fd(new) };
+        return Ok(Some(Saved { fd, flags }));
     }
-    let err = io::Error::last_os_error();
-    if err.raw_os_error() == Some(libc::EBADF) {
-        Ok(None)
-    } else {
-        Err(err)
-    }
+    Err(io::Error::last_os_error())
 }
 
 /// Returns a close-on-exec duplicate of `fd` numbered at least `min`.

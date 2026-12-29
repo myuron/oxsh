@@ -115,3 +115,35 @@ fn issue_16_redirect_error_in_pipeline_member() {
     assert!(stderr(&o).contains("nosuch"), "{}", stderr(&o));
     assert_eq!(o.status.code(), Some(0));
 }
+
+#[test]
+fn issue_16_restore_keeps_cloexec() {
+    // The shell reads this script through its own close-on-exec copy of
+    // stdin (fd 3). Redirecting fd 3 for one command must not leave that
+    // descriptor inheritable afterwards.
+    use std::io::Write;
+    use std::process::Stdio;
+    let dir = temp_dir("redir-in-cloexec");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_oxsh"))
+        .current_dir(&dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("failed to run oxsh");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(b"ls /proc/self/fd\ntrue 3<f\nls /proc/self/fd\n")
+        .expect("write script");
+    let o = child.wait_with_output().expect("wait oxsh");
+    let out = stdout(&o);
+    // Each listing starts with "0"; the second must equal the first.
+    let lines: Vec<&str> = out.lines().collect();
+    let second = lines.iter().rposition(|l| *l == "0").unwrap_or(0);
+    assert!(second > 0, "expected two listings: {out:?}");
+    assert_eq!(lines[..second], lines[second..], "fd list changed: {out:?}");
+    assert_eq!(stderr(&o), "");
+    assert_eq!(o.status.code(), Some(0));
+}
