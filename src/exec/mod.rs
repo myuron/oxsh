@@ -30,18 +30,26 @@ fn run_item(item: &ListItem, last_status: i32) -> i32 {
         Some("asynchronous lists")
     } else if !and_or.rest.is_empty() {
         Some("AND-OR lists")
-    } else if pipeline.negated {
-        Some("pipeline negation")
     } else {
         None
     };
     if let Some(what) = unsupported {
         return not_supported(what);
     }
-    if pipeline.commands.len() > 1 {
-        return pipeline::run_pipeline(&pipeline.commands, last_status);
+    let status = run_commands(&pipeline.commands, last_status);
+    // XCU 2.9.2: `!` yields the logical NOT of the pipeline's exit status.
+    if pipeline.negated {
+        i32::from(status == 0)
+    } else {
+        status
     }
-    match pipeline.commands.first() {
+}
+
+fn run_commands(commands: &[Command], last_status: i32) -> i32 {
+    if commands.len() > 1 {
+        return pipeline::run_pipeline(commands, last_status);
+    }
+    match commands.first() {
         Some(Command::Simple(cmd)) => match execute_simple(cmd, last_status) {
             Ok(status) => status,
             Err(e) => {
