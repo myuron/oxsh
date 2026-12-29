@@ -1,13 +1,19 @@
+use std::io::IsTerminal;
 use std::process::ExitCode;
 
-use oxsh::{exec, parser};
+use oxsh::{exec, parser, repl};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
-    // Minimal `-c script` and `script_file` handling until the shell entry
-    // point (#1) lands. The file form is needed to run files that execve
-    // rejects with ENOEXEC (XCU 2.9.1.1).
+    // Minimal option handling: `-c script`, `script_file`, `-i`, or no
+    // operands (read commands from standard input). The file form is needed
+    // to run files that execve rejects with ENOEXEC (XCU 2.9.1.1).
     let script = match args.get(1).map(String::as_str) {
+        None => {
+            let interactive = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+            return exit(repl::run(interactive));
+        }
+        Some("-i") if args.len() == 2 => return exit(repl::run(true)),
         Some("-c") => match args.get(2) {
             Some(script) => script.clone(),
             None => return usage(),
@@ -28,10 +34,14 @@ fn main() -> ExitCode {
             2
         }
     };
+    exit(status)
+}
+
+fn exit(status: i32) -> ExitCode {
     ExitCode::from((status & 0xff) as u8)
 }
 
 fn usage() -> ExitCode {
-    eprintln!("oxsh: usage: oxsh -c script | oxsh script_file");
+    eprintln!("oxsh: usage: oxsh [-i] | oxsh -c script | oxsh script_file");
     ExitCode::from(2)
 }
