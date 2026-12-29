@@ -25,6 +25,7 @@ pub fn run(interactive: bool) -> i32 {
             return 2;
         }
     };
+    let mut shell = exec::Shell::new(interactive);
     let mut status = 0;
     loop {
         if interactive {
@@ -42,7 +43,7 @@ pub fn run(interactive: bool) -> i32 {
             continue;
         }
         match parser::parse(&line) {
-            Ok(list) => status = exec::run_list(&list),
+            Ok(list) => status = shell.run_list(&list),
             Err(e) => {
                 eprintln!("oxsh: {e}");
                 status = 2;

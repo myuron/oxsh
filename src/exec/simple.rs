@@ -6,9 +6,9 @@ use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::PathBuf;
-use std::process::{Command, ExitStatus};
+use std::process::{Child, Command, ExitStatus, Stdio};
 
-use crate::expand::expand_exit_status;
+use crate::expand::{SpecialParams, expand_special};
 use crate::parser::ast::SimpleCommand;
 
 /// Search path used when `PATH` is unset.
@@ -52,10 +52,34 @@ impl fmt::Display for ExecError {
 
 impl std::error::Error for ExecError {}
 
-/// Executes a simple command and returns its exit status.
+/// How a simple command is run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// Wait for the command to finish.
+    Foreground,
+    /// Start the command and return without waiting (XCU 2.9.3.1).
+    /// `null_stdin` redirects its standard input from `/dev/null`, as
+    /// required when job control is disabled.
+    Background { null_stdin: bool },
+}
+
+/// Result of running a simple command.
+#[derive(Debug)]
+pub enum Outcome {
+    /// The command finished with this exit status.
+    Exited(i32),
+    /// The command was started in the background.
+    Started(Child),
+}
+
+/// Executes a simple command in the given mode.
 ///
-/// `last_status` is the value of `$?` while expanding the words.
-pub fn execute_simple(cmd: &SimpleCommand, last_status: i32) -> Result<i32, ExecError> {
+/// `params` supplies `$?` and `$!` while expanding the words.
+pub fn execute_simple(
+    cmd: &SimpleCommand,
+    params: &SpecialParams,
+    mode: Mode,
+) -> Result<Outcome, ExecError> {
     if !cmd.assignments.is_empty() {
         return Err(ExecError::Unsupported("variable assignments"));
     }
@@ -65,21 +89,22 @@ pub fn execute_simple(cmd: &SimpleCommand, last_status: i32) -> Result<i32, Exec
     let words: Vec<String> = cmd
         .words
         .iter()
-        .map(|w| expand_exit_status(w, last_status))
+        .map(|w| expand_special(w, params))
         .collect();
     let Some((name, args)) = words.split_first() else {
-        return Ok(0);
+        return Ok(Outcome::Exited(0));
     };
+    let spawn = |program: &OsStr| spawn(name, program, args, mode);
     if name.contains('/') {
-        return spawn(name, OsStr::new(name), args).map_err(|err| exec_error(name, err, 126));
+        return spawn(OsStr::new(name)).map_err(|err| exec_error(name, err, 126));
     }
     let path = std::env::var_os("PATH").unwrap_or_else(|| OsString::from(DEFAULT_PATH));
     // Like dash, a candidate that exists but cannot be executed does not
     // stop the search; if nothing runs the status is still 127.
     let mut last_err = None;
     for candidate in search_candidates(&path, name) {
-        match spawn(name, candidate.as_os_str(), args) {
-            Ok(status) => return Ok(status),
+        match spawn(candidate.as_os_str()) {
+            Ok(outcome) => return Ok(outcome),
             Err(err) if is_missing(&err) => {}
             Err(err) => last_err = Some(err),
         }
@@ -101,22 +126,34 @@ fn search_candidates<'a>(path: &'a OsStr, name: &'a str) -> impl Iterator<Item =
 /// `ENOEXEC` ("Exec format error"); 8 on Linux, the BSDs and macOS.
 const ENOEXEC: i32 = 8;
 
-fn spawn(name: &str, program: &OsStr, args: &[String]) -> io::Result<i32> {
-    match Command::new(program).arg0(name).args(args).status() {
-        Ok(status) => Ok(exit_code(status)),
+fn spawn(name: &str, program: &OsStr, args: &[String], mode: Mode) -> io::Result<Outcome> {
+    let mut cmd = Command::new(program);
+    cmd.arg0(name).args(args);
+    match launch(&mut cmd, mode) {
         // XCU 2.9.1.1: a file that execve rejects with ENOEXEC is run as a
         // shell script, as if by a new shell invoked with the file as its
         // operand.
-        Err(err) if err.raw_os_error() == Some(ENOEXEC) => run_as_script(program, args),
-        Err(err) => Err(err),
+        Err(err) if err.raw_os_error() == Some(ENOEXEC) => run_as_script(program, args, mode),
+        result => result,
     }
 }
 
 /// Runs `program` as a script by invoking this shell as `<self> program args...`.
-fn run_as_script(program: &OsStr, args: &[String]) -> io::Result<i32> {
+fn run_as_script(program: &OsStr, args: &[String], mode: Mode) -> io::Result<Outcome> {
     let shell = std::env::current_exe()?;
-    let status = Command::new(shell).arg(program).args(args).status()?;
-    Ok(exit_code(status))
+    launch(Command::new(shell).arg(program).args(args), mode)
+}
+
+fn launch(cmd: &mut Command, mode: Mode) -> io::Result<Outcome> {
+    match mode {
+        Mode::Foreground => Ok(Outcome::Exited(exit_code(cmd.status()?))),
+        Mode::Background { null_stdin } => {
+            if null_stdin {
+                cmd.stdin(Stdio::null());
+            }
+            Ok(Outcome::Started(cmd.spawn()?))
+        }
+    }
 }
 
 /// Converts a wait status into a shell exit status (128 + signal number).
