@@ -100,7 +100,20 @@ fn write_compound(out: &mut String, cmd: &CompoundCommand) -> Result<(), ExecErr
         CompoundCommand::BraceGroup(_) => Err(ExecError::Unsupported("brace groups")),
         CompoundCommand::Subshell(_) => Err(ExecError::Unsupported("subshells")),
         CompoundCommand::For { .. } => Err(ExecError::Unsupported("for loops")),
-        CompoundCommand::Case { .. } => Err(ExecError::Unsupported("case")),
+        CompoundCommand::Case { word, items } => {
+            out.push_str("case ");
+            out.push_str(word);
+            out.push_str(" in\n");
+            for item in items {
+                out.push('(');
+                out.push_str(&item.patterns.join("|"));
+                out.push_str(")\n");
+                write_list(out, &item.body)?;
+                out.push_str(";;\n");
+            }
+            out.push_str("esac");
+            Ok(())
+        }
         CompoundCommand::While { cond, body } => write_loop(out, "while", cond, body),
         CompoundCommand::Until { cond, body } => write_loop(out, "until", cond, body),
     }
@@ -144,6 +157,19 @@ mod tests {
         for script in [
             "while ! a 'b c' && d || e | f; do g; until h; do i; done; done",
             "until while a; do b; done; do if c; then d; fi; done",
+        ] {
+            let source = round_trip(script);
+            let original = parse(script).expect("parse");
+            let reparsed = parse(&source).expect("reparse");
+            assert_eq!(original, reparsed, "{source}");
+        }
+    }
+
+    #[test]
+    fn issue_39_case_source_reparses_to_same_ast() {
+        for script in [
+            "case 'a b' in (a|\"b\") c && d;; *.[ch]) ;; \\*) case x in x) e | f; esac; esac",
+            "case x in esac",
         ] {
             let source = round_trip(script);
             let original = parse(script).expect("parse");
