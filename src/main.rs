@@ -27,14 +27,24 @@ fn main() -> ExitCode {
         },
         _ => return usage(),
     };
-    let status = match parser::parse(&script) {
-        Ok(list) => exec::run_list(&list),
-        Err(e) => {
-            eprintln!("oxsh: {e}");
-            2
+    exit(run_script(&script))
+}
+
+/// Parses and runs one complete command at a time, so that an alias
+/// defined by one command applies to the commands after it (XCU 2.3.1).
+fn run_script(script: &str) -> i32 {
+    let mut parser = parser::Parser::new(script);
+    let mut status = 0;
+    loop {
+        match parser.parse_complete_command() {
+            Ok(Some(list)) => status = exec::run_list_after(&list, status),
+            Ok(None) => return status,
+            Err(e) => {
+                eprintln!("oxsh: {e}");
+                return 2;
+            }
         }
-    };
-    exit(status)
+    }
 }
 
 fn exit(status: i32) -> ExitCode {

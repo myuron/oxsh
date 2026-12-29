@@ -1,0 +1,103 @@
+//! Integration tests for issue #43: alias substitution and the `alias` /
+//! `unalias` built-ins (XCU 2.3.1).
+
+use std::process::{Command, Output};
+
+fn oxsh(script: &str) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_oxsh"))
+        .arg("-c")
+        .arg(script)
+        .current_dir(std::env::temp_dir())
+        .output()
+        .expect("failed to run oxsh")
+}
+
+fn check(script: &str, expected_stdout: &str, expected_stderr: &str, expected_status: i32) {
+    let o = oxsh(script);
+    assert_eq!(
+        String::from_utf8_lossy(&o.stdout),
+        expected_stdout,
+        "{script}"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&o.stderr),
+        expected_stderr,
+        "{script}"
+    );
+    assert_eq!(o.status.code(), Some(expected_status), "{script}");
+}
+
+#[test]
+fn issue_43_alias_is_expanded_on_later_line() {
+    check("alias ll='echo -l'\nll x", "-l x\n", "", 0);
+}
+
+#[test]
+fn issue_43_alias_not_expanded_on_same_line() {
+    check("alias ll='echo -l'; ll x", "", "oxsh: ll: not found\n", 127);
+}
+
+#[test]
+fn issue_43_alias_value_with_list() {
+    check("alias x='echo a;echo b'\nx", "a\nb\n", "", 0);
+}
+
+#[test]
+fn issue_43_trailing_blank_expands_next_word() {
+    check("alias a='echo ' b='hi'\na b c", "hi c\n", "", 0);
+}
+
+#[test]
+fn issue_43_no_trailing_blank_leaves_next_word() {
+    check("alias a='echo' b='hi'\na b c", "b c\n", "", 0);
+}
+
+#[test]
+fn issue_43_trailing_blank_chains() {
+    check("alias e='echo '\ne e e", "echo echo\n", "", 0);
+}
+
+#[test]
+fn issue_43_recursive_alias_stops() {
+    check("alias a='echo  '\nalias b=a\nb b x", "echo x\n", "", 0);
+}
+
+#[test]
+fn issue_43_unalias_a_removes_all() {
+    check(
+        "alias ll='echo x' e=echo\nunalias -a\nalias\nll",
+        "",
+        "oxsh: ll: not found\n",
+        127,
+    );
+}
+
+#[test]
+fn issue_43_unalias_name() {
+    check("alias a=b c=d\nunalias a\nalias", "c='d'\n", "", 0);
+}
+
+#[test]
+fn issue_43_unalias_missing_name() {
+    check("unalias zz", "", "oxsh: unalias: zz not found\n", 1);
+}
+
+#[test]
+fn issue_43_alias_lists_definitions() {
+    check(
+        "alias q=\"it's\" a='x y'\nalias\nalias q",
+        "a='x y'\nq='it'\\''s'\nq='it'\\''s'\n",
+        "",
+        0,
+    );
+}
+
+#[test]
+fn issue_43_alias_missing_name() {
+    check(
+        "alias a=b\nalias zz a",
+        "a='b'\n",
+        "oxsh: alias: zz not found\n",
+        1,
+    );
+}

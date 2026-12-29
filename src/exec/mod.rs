@@ -15,7 +15,12 @@ pub use simple::{ExecError, execute_simple};
 /// Each item sees the status of the previous one as `$?` (XCU 2.5.2); the
 /// first sees 0.
 pub fn run_list(list: &List) -> i32 {
-    let mut status = 0;
+    run_list_after(list, 0)
+}
+
+/// Like [`run_list`], but the first item sees `last_status` as `$?`.
+pub fn run_list_after(list: &List, last_status: i32) -> i32 {
+    let mut status = last_status;
     for item in list {
         status = run_item(item, status);
     }
