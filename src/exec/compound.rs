@@ -1,6 +1,8 @@
 //! Compound commands (POSIX.1-2017 XCU 2.9.4).
 
-use crate::parser::ast::{CompoundCommand, List, Redirect};
+use crate::expand::expand_exit_status;
+use crate::expand::pattern;
+use crate::parser::ast::{CaseItem, CompoundCommand, List, Redirect};
 
 use super::{not_supported, run_list_from};
 
@@ -19,7 +21,7 @@ pub fn run_compound(cmd: &CompoundCommand, redirects: &[Redirect], last_status: 
         CompoundCommand::BraceGroup(_) => not_supported("brace groups"),
         CompoundCommand::Subshell(_) => not_supported("subshells"),
         CompoundCommand::For { .. } => not_supported("for loops"),
-        CompoundCommand::Case { .. } => not_supported("case"),
+        CompoundCommand::Case { word, items } => run_case(word, items, last_status),
         CompoundCommand::While { cond, body } => run_loop(cond, body, true, last_status),
         CompoundCommand::Until { cond, body } => run_loop(cond, body, false, last_status),
     }
@@ -45,6 +47,28 @@ fn run_if(
     match else_part {
         Some(body) => run_list_from(body, status),
         None => 0,
+    }
+}
+
+/// XCU 2.9.4 "The case Conditional Construct": the word is expanded and
+/// matched against each pattern in order (XCU 2.13, where quoted characters
+/// match only themselves); the list of the first matching item runs. The
+/// status is that of the list run, or 0 if no pattern matched or the list
+/// is empty.
+fn run_case(word: &str, items: &[CaseItem], last_status: i32) -> i32 {
+    let subject: Vec<char> = pattern::parse_word(&expand_exit_status(word, last_status))
+        .iter()
+        .map(|p| p.ch)
+        .collect();
+    let matched = items.iter().find(|item| {
+        item.patterns.iter().any(|pat| {
+            let pat = pattern::parse_word(&expand_exit_status(pat, last_status));
+            pattern::matches(&pat, &subject)
+        })
+    });
+    match matched {
+        Some(item) if !item.body.is_empty() => run_list_from(&item.body, last_status),
+        _ => 0,
     }
 }
 
