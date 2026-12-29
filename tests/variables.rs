@@ -91,3 +91,57 @@ fn issue_22_path_variable_used_for_search() {
     let out = oxsh("PATH=/nonexistent; ls");
     assert_eq!(out.status.code(), Some(127));
 }
+
+/// Absolute path of `echo`, so a script can print `$?` after changing PATH.
+fn echo_path() -> String {
+    std::env::var("PATH")
+        .unwrap_or_default()
+        .split(':')
+        .map(|dir| std::path::Path::new(dir).join("echo"))
+        .find(|p| p.is_file())
+        .expect("echo not found in PATH")
+        .display()
+        .to_string()
+}
+
+#[test]
+fn issue_22_prefix_path_used_for_search() {
+    let out = oxsh("PATH=/nonexistent ls; echo $?");
+    assert_eq!(stdout(&out), "127\n");
+    assert!(!out.stderr.is_empty());
+}
+
+#[test]
+fn issue_22_prefix_path_finds_command() {
+    let dir = std::env::temp_dir().join(format!("oxsh-issue22-prefix-path-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("bin")).unwrap();
+    let script = dir.join("bin/zzcmd");
+    std::fs::write(&script, "#!/bin/sh\necho zz\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let out = oxsh(&format!("PATH={}/bin:$PATH zzcmd; echo $?", dir.display()));
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        stdout(&out),
+        "zz\n0\n",
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.stderr.is_empty());
+}
+
+#[test]
+fn issue_22_prefix_path_in_pipeline() {
+    let out = oxsh("PATH=/nonexistent ls | cat; echo $?");
+    assert_eq!(stdout(&out), "0\n");
+    assert!(!out.stderr.is_empty());
+    let out = oxsh("echo x | PATH=/nonexistent cat; echo $?");
+    assert_eq!(stdout(&out), "127\n");
+}
+
+#[test]
+fn issue_22_path_assignment_then_status() {
+    let out = oxsh(&format!("PATH=/nonexistent; ls; {} $?", echo_path()));
+    assert_eq!(stdout(&out), "127\n");
+    assert!(!out.stderr.is_empty());
+}

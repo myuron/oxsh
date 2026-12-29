@@ -128,6 +128,16 @@ pub fn spawn_simple(
     // XCU 2.9.1: assignments are expanded after the words, in order, and
     // exported to the command only.
     let env = command_environment(cmd, last_status, vars);
+    // XCU 2.9.1 (XRAT C.2.9.1: `PATH="/fred/bin:$PATH" ls`): the search
+    // uses a prefix assignment to PATH, otherwise the shell variable.
+    let path = if cmd.assignments.iter().any(|a| a.name == "PATH") {
+        env.iter()
+            .find(|(k, _)| k == "PATH")
+            .map(|(_, v)| v.as_str())
+    } else {
+        vars.get("PATH")
+    }
+    .map_or_else(|| OsString::from(DEFAULT_PATH), OsString::from);
     let cmd = Spawn {
         name,
         args,
@@ -140,9 +150,6 @@ pub fn spawn_simple(
             .map(Some)
             .map_err(|err| exec_error(name, err, 126));
     }
-    let path = vars
-        .get("PATH")
-        .map_or_else(|| OsString::from(DEFAULT_PATH), OsString::from);
     // Like dash, a candidate that exists but cannot be executed does not
     // stop the search; if nothing runs the status is still 127.
     let mut last_err = None;
