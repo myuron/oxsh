@@ -7,7 +7,7 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::AsFd;
 
-use crate::{exec, parser};
+use crate::{exec, history, parser};
 
 /// The default primary prompt (PS1) until shell variables are available.
 const PROMPT: &str = "$ ";
@@ -25,6 +25,9 @@ pub fn run(interactive: bool) -> i32 {
             return 2;
         }
     };
+    if interactive {
+        history::init();
+    }
     let mut status = 0;
     loop {
         if interactive {
@@ -41,6 +44,9 @@ pub fn run(interactive: bool) -> i32 {
         if line.trim().is_empty() {
             continue;
         }
+        // The line is in the history while it runs, so that `fc` sees it
+        // as the current command (and may replace it).
+        history::add(&line);
         match parser::parse(&line) {
             Ok(list) => status = exec::run_list(&list),
             Err(e) => {
@@ -51,6 +57,7 @@ pub fn run(interactive: bool) -> i32 {
                 }
             }
         }
+        history::save();
     }
     if interactive {
         prompt("\n");

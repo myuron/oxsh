@@ -5,7 +5,7 @@
 //! Only constructs the executor implements are converted; anything else is
 //! reported as unsupported, just as running it directly would be.
 
-use crate::parser::ast::{AndOr, AndOrOp, Command, CompoundCommand, List, Pipeline};
+use crate::parser::ast::{AndOr, AndOrOp, Command, CompoundCommand, List, Pipeline, SimpleCommand};
 
 use super::simple::ExecError;
 
@@ -14,6 +14,18 @@ pub fn compound_source(cmd: &CompoundCommand) -> Result<String, ExecError> {
     let mut out = String::new();
     write_compound(&mut out, cmd)?;
     Ok(out)
+}
+
+/// Shell source for a simple command.
+pub fn simple_source(cmd: &SimpleCommand) -> Result<String, ExecError> {
+    if !cmd.assignments.is_empty() {
+        return Err(ExecError::Unsupported("variable assignments"));
+    }
+    if !cmd.redirects.is_empty() {
+        return Err(ExecError::Unsupported("redirections"));
+    }
+    // Words are kept as raw source text, quoting included.
+    Ok(cmd.words.join(" "))
 }
 
 /// Shell source for a list.
@@ -59,14 +71,7 @@ fn write_pipeline(out: &mut String, pipeline: &Pipeline) -> Result<(), ExecError
 fn write_command(out: &mut String, cmd: &Command) -> Result<(), ExecError> {
     match cmd {
         Command::Simple(simple) => {
-            if !simple.assignments.is_empty() {
-                return Err(ExecError::Unsupported("variable assignments"));
-            }
-            if !simple.redirects.is_empty() {
-                return Err(ExecError::Unsupported("redirections"));
-            }
-            // Words are kept as raw source text, quoting included.
-            out.push_str(&simple.words.join(" "));
+            out.push_str(&simple_source(simple)?);
             Ok(())
         }
         Command::Compound(compound, redirects) => {

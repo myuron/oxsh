@@ -9,6 +9,7 @@ use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
 
+use crate::builtins;
 use crate::expand::expand_exit_status;
 use crate::expand::glob::{expand_pathname, set_noglob};
 use crate::parser::ast::SimpleCommand;
@@ -82,7 +83,13 @@ pub fn execute_simple(cmd: &SimpleCommand, last_status: i32) -> Result<i32, Exec
     if let Some(status) = set_option_stub(cmd)? {
         return Ok(status);
     }
-    match spawn_simple(cmd, last_status, &StdIo::default())? {
+    let words = expand_words(cmd, last_status)?;
+    if let Some((name, args)) = words.split_first()
+        && let Some(builtin) = builtins::find(name)
+    {
+        return Ok(builtin(args, last_status));
+    }
+    match spawn_words(&words, &StdIo::default())? {
         Some(child) => wait_child(child),
         None => Ok(0),
     }
@@ -122,17 +129,35 @@ pub fn spawn_simple(
     last_status: i32,
     stdio: &StdIo,
 ) -> Result<Option<Child>, ExecError> {
+    spawn_words(&expand_words(cmd, last_status)?, stdio)
+}
+
+/// Whether the command name of `cmd`, once expanded, is a built-in.
+pub fn names_builtin(cmd: &SimpleCommand, last_status: i32) -> Result<bool, ExecError> {
+    let words = expand_words(cmd, last_status)?;
+    Ok(words
+        .first()
+        .is_some_and(|name| builtins::find(name).is_some()))
+}
+
+/// Expands the words of a simple command, rejecting the parts that are not
+/// implemented yet.
+fn expand_words(cmd: &SimpleCommand, last_status: i32) -> Result<Vec<String>, ExecError> {
     if !cmd.assignments.is_empty() {
         return Err(ExecError::Unsupported("variable assignments"));
     }
     if !cmd.redirects.is_empty() {
         return Err(ExecError::Unsupported("redirections"));
     }
-    let words: Vec<String> = cmd
+    Ok(cmd
         .words
         .iter()
         .flat_map(|w| expand_pathname(&expand_exit_status(w, last_status)))
-        .collect();
+        .collect())
+}
+
+/// Starts the expanded command `words` (PATH search, XCU 2.9.1.1).
+fn spawn_words(words: &[String], stdio: &StdIo) -> Result<Option<Child>, ExecError> {
     let Some((name, args)) = words.split_first() else {
         return Ok(None);
     };
