@@ -1,7 +1,7 @@
 //! Syntax analysis (POSIX.1-2017 XCU 2.10 Shell Grammar).
 //!
 //! Builds an [`ast`] from the token stream produced by [`crate::lexer`].
-//! Reserved words are recognized here, only where the grammar allows them.
+//! Reserved words arrive already classified by position as `Token::Reserved`.
 
 pub mod ast;
 #[cfg(test)]
@@ -9,7 +9,7 @@ mod tests;
 
 use std::fmt;
 
-use crate::lexer::{Op, Token, tokenize};
+use crate::lexer::{Op, Reserved, Token, tokenize};
 use ast::*;
 
 /// A syntax error.
@@ -58,14 +58,17 @@ impl std::error::Error for ParseError {}
 
 type PResult<T> = Result<T, ParseError>;
 
-/// Reserved words (XCU 2.4).
-const RESERVED: &[&str] = &[
-    "!", "{", "}", "case", "do", "done", "elif", "else", "esac", "fi", "for", "if", "in", "then",
-    "until", "while",
-];
-
 /// Reserved words that end a compound list.
-const LIST_END: &[&str] = &["}", "do", "done", "elif", "else", "esac", "fi", "then"];
+const LIST_END: &[Reserved] = &[
+    Reserved::RBrace,
+    Reserved::Do,
+    Reserved::Done,
+    Reserved::Elif,
+    Reserved::Else,
+    Reserved::Esac,
+    Reserved::Fi,
+    Reserved::Then,
+];
 
 /// Whether `s` is a valid name (XCU 3.235).
 pub fn is_name(s: &str) -> bool {
@@ -182,15 +185,15 @@ impl Parser {
     }
 
     /// The current token as a reserved word, if it is one.
-    fn peek_reserved(&self) -> Option<&'static str> {
+    fn peek_reserved(&self) -> Option<Reserved> {
         match self.peek() {
-            Some(Token::Word(w)) => RESERVED.iter().copied().find(|r| r == w),
+            Some(Token::Reserved(r)) => Some(*r),
             _ => None,
         }
     }
 
-    fn is_reserved(&self, word: &str) -> bool {
-        self.peek_reserved() == Some(word)
+    fn is_reserved(&self, r: Reserved) -> bool {
+        self.peek_reserved() == Some(r)
     }
 
     fn skip_newlines(&mut self) {
@@ -206,17 +209,18 @@ impl Parser {
             None => return ParseError::Incomplete { expecting },
             Some(Token::Word(w)) | Some(Token::IoNumber(w)) => format!("\"{w}\""),
             Some(Token::Op(op)) => format!("\"{}\"", op_str(*op)),
+            Some(Token::Reserved(r)) => format!("\"{}\"", r.as_str()),
             Some(Token::Newline) => "newline".to_string(),
         };
         ParseError::Unexpected { found, expecting }
     }
 
-    fn expect_reserved(&mut self, word: &str) -> PResult<()> {
-        if self.is_reserved(word) {
+    fn expect_reserved(&mut self, r: Reserved) -> PResult<()> {
+        if self.is_reserved(r) {
             self.pos += 1;
             Ok(())
         } else {
-            Err(self.unexpected(Some(&format!("\"{word}\""))))
+            Err(self.unexpected(Some(&format!("\"{}\"", r.as_str()))))
         }
     }
 
@@ -306,7 +310,7 @@ impl Parser {
     }
 
     fn parse_pipeline(&mut self) -> PResult<Pipeline> {
-        let negated = self.is_reserved("!");
+        let negated = self.is_reserved(Reserved::Bang);
         if negated {
             self.pos += 1;
         }
@@ -345,55 +349,55 @@ impl Parser {
             return Ok(Some(CompoundCommand::Subshell(list)));
         }
         let cc = match self.peek_reserved() {
-            Some("{") => {
+            Some(Reserved::LBrace) => {
                 self.pos += 1;
                 let list = self.parse_compound_list("}")?;
-                self.expect_reserved("}")?;
+                self.expect_reserved(Reserved::RBrace)?;
                 CompoundCommand::BraceGroup(list)
             }
-            Some("if") => self.parse_if()?,
-            Some("while") => {
+            Some(Reserved::If) => self.parse_if()?,
+            Some(Reserved::While) => {
                 self.pos += 1;
                 let cond = self.parse_compound_list("do")?;
                 let body = self.parse_do_group()?;
                 CompoundCommand::While { cond, body }
             }
-            Some("until") => {
+            Some(Reserved::Until) => {
                 self.pos += 1;
                 let cond = self.parse_compound_list("do")?;
                 let body = self.parse_do_group()?;
                 CompoundCommand::Until { cond, body }
             }
-            Some("for") => self.parse_for()?,
-            Some("case") => self.parse_case()?,
+            Some(Reserved::For) => self.parse_for()?,
+            Some(Reserved::Case) => self.parse_case()?,
             _ => return Ok(None),
         };
         Ok(Some(cc))
     }
 
     fn parse_do_group(&mut self) -> PResult<List> {
-        self.expect_reserved("do")?;
+        self.expect_reserved(Reserved::Do)?;
         let body = self.parse_compound_list("done")?;
-        self.expect_reserved("done")?;
+        self.expect_reserved(Reserved::Done)?;
         Ok(body)
     }
 
     fn parse_if(&mut self) -> PResult<CompoundCommand> {
         self.pos += 1; // `if`
         let cond = self.parse_compound_list("then")?;
-        self.expect_reserved("then")?;
+        self.expect_reserved(Reserved::Then)?;
         let then = self.parse_compound_list("fi")?;
         let mut elifs = Vec::new();
         let mut else_part = None;
         loop {
             match self.peek_reserved() {
-                Some("elif") => {
+                Some(Reserved::Elif) => {
                     self.pos += 1;
                     let c = self.parse_compound_list("then")?;
-                    self.expect_reserved("then")?;
+                    self.expect_reserved(Reserved::Then)?;
                     elifs.push((c, self.parse_compound_list("fi")?));
                 }
-                Some("else") => {
+                Some(Reserved::Else) => {
                     self.pos += 1;
                     else_part = Some(self.parse_compound_list("fi")?);
                     break;
@@ -401,7 +405,7 @@ impl Parser {
                 _ => break,
             }
         }
-        self.expect_reserved("fi")?;
+        self.expect_reserved(Reserved::Fi)?;
         Ok(CompoundCommand::If {
             cond,
             then,
@@ -423,7 +427,7 @@ impl Parser {
             self.pos += 1;
         } else {
             self.skip_newlines();
-            if self.is_reserved("in") {
+            if self.is_reserved(Reserved::In) {
                 self.pos += 1;
                 let mut list = Vec::new();
                 while let Some(Token::Word(w)) = self.peek() {
@@ -447,11 +451,11 @@ impl Parser {
         self.pos += 1; // `case`
         let word = self.expect_word()?;
         self.skip_newlines();
-        self.expect_reserved("in")?;
+        self.expect_reserved(Reserved::In)?;
         let mut items = Vec::new();
         loop {
             self.skip_newlines();
-            if self.is_reserved("esac") {
+            if self.is_reserved(Reserved::Esac) {
                 self.pos += 1;
                 break;
             }
@@ -468,7 +472,7 @@ impl Parser {
             items.push(CaseItem { patterns, body });
             if self.peek_op(Op::DSemi) {
                 self.pos += 1;
-            } else if self.is_reserved("esac") {
+            } else if self.is_reserved(Reserved::Esac) {
                 self.pos += 1;
                 break;
             } else {
