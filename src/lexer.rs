@@ -4,7 +4,9 @@
 //! by position (see [`reserved`]). A backslash quotes the next character
 //! (XCU 2.2.1): the pair is kept verbatim in the word for quote removal, and
 //! backslash-newline is a line continuation that is removed. Other quoting and
-//! expansions are handled by later stages / issues.
+//! expansions are handled by later stages / issues. Single quotes (XCU 2.2.2)
+//! make every enclosed character literal; the quotes are kept in the word for
+//! quote removal.
 
 mod reserved;
 
@@ -117,13 +119,42 @@ fn is_blank(c: char) -> bool {
     c == ' ' || c == '\t'
 }
 
+/// Errors detected while recognizing tokens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LexError {
+    /// Input ended inside a quoted string. An interactive caller may prompt
+    /// for more input (PS2); otherwise it is a syntax error.
+    UnterminatedQuote,
+}
+
+impl std::fmt::Display for LexError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            LexError::UnterminatedQuote => f.write_str("Syntax error: Unterminated quoted string"),
+        }
+    }
+}
+
+impl std::error::Error for LexError {}
+
 /// Splits `input` into tokens.
-pub fn tokenize(input: &str) -> Vec<Token> {
+///
+/// Returns [`LexError::UnterminatedQuote`] if the input ends inside quotes.
+pub fn tokenize(input: &str) -> Result<Vec<Token>, LexError> {
     let mut tokens = Vec::new();
     let mut word = String::new();
     let mut i = 0;
     while let Some(c) = input[i..].chars().next() {
         let rest = &input[i..];
+        if c == '\'' {
+            // Single quotes: everything up to the next `'` is literal,
+            // including backslashes and newlines. The quotes are kept in the
+            // word for quote removal.
+            let len = rest[1..].find('\'').ok_or(LexError::UnterminatedQuote)?;
+            word.push_str(&rest[..len + 2]);
+            i += len + 2;
+            continue;
+        }
         if c == '\\' {
             match rest[1..].chars().next() {
                 // Line continuation: removed entirely.
@@ -173,7 +204,7 @@ pub fn tokenize(input: &str) -> Vec<Token> {
         i += c.len_utf8();
     }
     flush(&mut word, &mut tokens);
-    reserved::classify(tokens)
+    Ok(reserved::classify(tokens))
 }
 
 fn flush(word: &mut String, tokens: &mut Vec<Token>) {
@@ -186,6 +217,10 @@ fn flush(word: &mut String, tokens: &mut Vec<Token>) {
 mod tests {
     use super::*;
 
+    fn lex(s: &str) -> Vec<Token> {
+        tokenize(s).unwrap()
+    }
+
     fn w(s: &str) -> Token {
         Token::Word(s.to_string())
     }
@@ -193,17 +228,17 @@ mod tests {
     #[test]
     fn issue_2_split_words_on_blanks() {
         assert_eq!(
-            tokenize("echo   foo\tbar  "),
+            lex("echo   foo\tbar  "),
             vec![w("echo"), w("foo"), w("bar")]
         );
-        assert_eq!(tokenize(""), vec![]);
-        assert_eq!(tokenize(" \t "), vec![]);
+        assert_eq!(lex(""), vec![]);
+        assert_eq!(lex(" \t "), vec![]);
     }
 
     #[test]
     fn issue_2_newline_token() {
         assert_eq!(
-            tokenize("a\nb\n"),
+            lex("a\nb\n"),
             vec![w("a"), Token::Newline, w("b"), Token::Newline]
         );
     }
@@ -211,7 +246,7 @@ mod tests {
     #[test]
     fn issue_2_control_operators() {
         assert_eq!(
-            tokenize("a&&b||c;d&e|f;;(g)"),
+            lex("a&&b||c;d&e|f;;(g)"),
             vec![
                 w("a"),
                 Token::Op(Op::AndIf),
@@ -234,7 +269,7 @@ mod tests {
 
     #[test]
     fn issue_2_redirection_operators_longest_match() {
-        let ops = |s: &str| -> Vec<Token> { tokenize(s) };
+        let ops = |s: &str| -> Vec<Token> { lex(s) };
         assert_eq!(ops("<"), vec![Token::Op(Op::Less)]);
         assert_eq!(ops(">"), vec![Token::Op(Op::Great)]);
         assert_eq!(ops(">>"), vec![Token::Op(Op::DGreat)]);
@@ -259,7 +294,7 @@ mod tests {
     #[test]
     fn issue_2_io_number() {
         assert_eq!(
-            tokenize("cmd 2>err 2 >x a2>y"),
+            lex("cmd 2>err 2 >x a2>y"),
             vec![
                 w("cmd"),
                 Token::IoNumber("2".to_string()),
@@ -273,22 +308,19 @@ mod tests {
                 w("y"),
             ]
         );
-        assert_eq!(tokenize("1;"), vec![w("1"), Token::Op(Op::Semi)]);
+        assert_eq!(lex("1;"), vec![w("1"), Token::Op(Op::Semi)]);
     }
 
     #[test]
     fn issue_2_comments_ignored() {
-        assert_eq!(tokenize("echo a # comment"), vec![w("echo"), w("a")]);
+        assert_eq!(lex("echo a # comment"), vec![w("echo"), w("a")]);
+        assert_eq!(lex("# whole line\necho"), vec![Token::Newline, w("echo")]);
         assert_eq!(
-            tokenize("# whole line\necho"),
-            vec![Token::Newline, w("echo")]
-        );
-        assert_eq!(
-            tokenize("echo a#b c;#x"),
+            lex("echo a#b c;#x"),
             vec![w("echo"), w("a#b"), w("c"), Token::Op(Op::Semi)]
         );
         assert_eq!(
-            tokenize("echo #x ; y\nz"),
+            lex("echo #x ; y\nz"),
             vec![w("echo"), Token::Newline, w("z")]
         );
     }
@@ -296,44 +328,44 @@ mod tests {
     #[test]
     fn issue_4_backslash_escapes_next_char() {
         // The pair is kept verbatim; quote removal happens later.
-        assert_eq!(tokenize("echo \\$HOME"), vec![w("echo"), w("\\$HOME")]);
+        assert_eq!(lex("echo \\$HOME"), vec![w("echo"), w("\\$HOME")]);
         assert_eq!(
-            tokenize("echo \\#x a\\;b \\ c a\\|b"),
+            lex("echo \\#x a\\;b \\ c a\\|b"),
             vec![w("echo"), w("\\#x"), w("a\\;b"), w("\\ c"), w("a\\|b")]
         );
-        assert_eq!(tokenize("echo \\\\"), vec![w("echo"), w("\\\\")]);
-        assert_eq!(tokenize("\\あ"), vec![w("\\あ")]);
+        assert_eq!(lex("echo \\\\"), vec![w("echo"), w("\\\\")]);
+        assert_eq!(lex("\\あ"), vec![w("\\あ")]);
         // A quoted digit is not an IO_NUMBER; a quoted `>` is not an operator.
         assert_eq!(
-            tokenize("\\2>x 2\\>x"),
+            lex("\\2>x 2\\>x"),
             vec![w("\\2"), Token::Op(Op::Great), w("x"), w("2\\>x")]
         );
         // A quoted reserved word is an ordinary word.
-        assert_eq!(tokenize("\\if"), vec![w("\\if")]);
+        assert_eq!(lex("\\if"), vec![w("\\if")]);
     }
 
     #[test]
     fn issue_4_trailing_backslash_is_literal() {
-        assert_eq!(tokenize("echo a\\"), vec![w("echo"), w("a\\")]);
+        assert_eq!(lex("echo a\\"), vec![w("echo"), w("a\\")]);
     }
 
     #[test]
     fn issue_4_line_continuation() {
-        assert_eq!(tokenize("echo a\\\nb"), vec![w("echo"), w("ab")]);
-        assert_eq!(tokenize("ec\\\nho hi"), vec![w("echo"), w("hi")]);
-        assert_eq!(tokenize("echo \\\n\\\nx"), vec![w("echo"), w("x")]);
-        assert_eq!(tokenize("echo a\\\n"), vec![w("echo"), w("a")]);
+        assert_eq!(lex("echo a\\\nb"), vec![w("echo"), w("ab")]);
+        assert_eq!(lex("ec\\\nho hi"), vec![w("echo"), w("hi")]);
+        assert_eq!(lex("echo \\\n\\\nx"), vec![w("echo"), w("x")]);
+        assert_eq!(lex("echo a\\\n"), vec![w("echo"), w("a")]);
         // Continuations inside operators.
         assert_eq!(
-            tokenize("a &\\\n& b"),
+            lex("a &\\\n& b"),
             vec![w("a"), Token::Op(Op::AndIf), w("b")]
         );
         assert_eq!(
-            tokenize("x <\\\n<\\\n- y"),
+            lex("x <\\\n<\\\n- y"),
             vec![w("x"), Token::Op(Op::DLessDash), w("y")]
         );
         assert_eq!(
-            tokenize("2\\\n>x"),
+            lex("2\\\n>x"),
             vec![
                 Token::IoNumber("2".to_string()),
                 Token::Op(Op::Great),
@@ -341,18 +373,53 @@ mod tests {
             ]
         );
         // A continued reserved word is still recognized.
-        assert_eq!(tokenize("i\\\nf")[0], Token::Reserved(Reserved::If));
+        assert_eq!(lex("i\\\nf")[0], Token::Reserved(Reserved::If));
         // A comment ends at the newline even after a backslash.
         assert_eq!(
-            tokenize("echo a #c \\\nb"),
+            lex("echo a #c \\\nb"),
             vec![w("echo"), w("a"), Token::Newline, w("b")]
+        );
+    }
+
+    #[test]
+    fn issue_5_single_quotes_are_literal() {
+        assert_eq!(lex("echo '$HOME *'"), vec![w("echo"), w("'$HOME *'")]);
+        // Operators, blanks, comments, backslashes and newlines are literal.
+        assert_eq!(
+            lex("echo '; | && # x' 'a\\\nb' '\\'"),
+            vec![w("echo"), w("'; | && # x'"), w("'a\\\nb'"), w("'\\'")]
+        );
+        // Quotes join with adjacent characters into one word.
+        assert_eq!(
+            lex("echo a'#'b '' x"),
+            vec![w("echo"), w("a'#'b"), w("''"), w("x")]
+        );
+        // A quoted digit is not an IO_NUMBER; a quoted reserved word is a word.
+        assert_eq!(
+            lex("'2'>x 'if'"),
+            vec![w("'2'"), Token::Op(Op::Great), w("x"), w("'if'")]
+        );
+        // An escaped quote does not start a quoted string; a quote in a
+        // comment is ignored.
+        assert_eq!(lex("echo \\'x # it's"), vec![w("echo"), w("\\'x")]);
+        assert_eq!(lex("'あ'い"), vec![w("'あ'い")]);
+    }
+
+    #[test]
+    fn issue_5_unterminated_single_quote() {
+        assert_eq!(tokenize("echo 'abc"), Err(LexError::UnterminatedQuote));
+        assert_eq!(tokenize("echo 'a\nb\n"), Err(LexError::UnterminatedQuote));
+        assert_eq!(tokenize("'"), Err(LexError::UnterminatedQuote));
+        assert_eq!(
+            LexError::UnterminatedQuote.to_string(),
+            "Syntax error: Unterminated quoted string"
         );
     }
 
     #[test]
     fn issue_2_non_ascii_word() {
         assert_eq!(
-            tokenize("echo あい|x"),
+            lex("echo あい|x"),
             vec![w("echo"), w("あい"), Token::Op(Op::Pipe), w("x")]
         );
     }

@@ -169,6 +169,7 @@ mod tests {
     /// operators/newlines as `op` / `nl`.
     fn kinds(input: &str) -> Vec<String> {
         tokenize(input)
+            .unwrap()
             .into_iter()
             .map(|t| match t {
                 Token::Word(w) | Token::IoNumber(w) => w,
@@ -199,7 +200,11 @@ mod tests {
             ("}", Reserved::RBrace),
             ("!", Reserved::Bang),
         ] {
-            assert_eq!(tokenize(s).first(), Some(&Token::Reserved(r)), "{s}");
+            assert_eq!(
+                tokenize(s).unwrap().first(),
+                Some(&Token::Reserved(r)),
+                "{s}"
+            );
         }
     }
 
