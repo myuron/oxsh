@@ -1,7 +1,11 @@
 //! Word expansion (XCU 2.6).
 //!
 //! Only the special parameter `?` is expanded so far; full parameter
-//! expansion arrives with #26 and quote removal with #35.
+//! expansion arrives with #26 and quote removal with #35. Pathname
+//! expansion (#34) is in [`glob`].
+
+pub mod glob;
+pub mod pattern;
 
 /// Replaces each unquoted or double-quoted `$?` in `word` with `status`
 /// (XCU 2.5.2). Text inside single quotes and backslash-escaped `$` are
