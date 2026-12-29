@@ -54,6 +54,28 @@ impl Reserved {
             _ => return None,
         })
     }
+
+    /// The spelling of this reserved word.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Reserved::If => "if",
+            Reserved::Then => "then",
+            Reserved::Else => "else",
+            Reserved::Elif => "elif",
+            Reserved::Fi => "fi",
+            Reserved::Do => "do",
+            Reserved::Done => "done",
+            Reserved::Case => "case",
+            Reserved::Esac => "esac",
+            Reserved::While => "while",
+            Reserved::Until => "until",
+            Reserved::For => "for",
+            Reserved::In => "in",
+            Reserved::LBrace => "{",
+            Reserved::RBrace => "}",
+            Reserved::Bang => "!",
+        }
+    }
 }
 
 /// Lexical context deciding which words may be reserved.
@@ -205,6 +227,7 @@ mod tests {
                 Some(&Token::Reserved(r)),
                 "{s}"
             );
+            assert_eq!(r.as_str(), s);
         }
     }
 
