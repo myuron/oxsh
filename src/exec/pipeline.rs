@@ -14,6 +14,7 @@ use std::process::Child;
 use super::SUBSHELL_OPTION;
 use super::simple::{ExecError, StdIo, describe, names_builtin, spawn_simple, wait_child};
 use super::source::{compound_source, simple_source};
+use crate::expand::glob::noglob;
 use crate::parser::ast::Command;
 
 /// A pipeline member that was started, or the status it ended with if it
@@ -74,27 +75,37 @@ fn spawn_member(
         // A built-in cannot run in this process while the other members run
         // concurrently, so it runs in a child copy of the shell (XCU 2.12).
         Command::Simple(simple) if names_builtin(simple, last_status)? => {
-            spawn_subshell(&simple_source(simple)?, last_status, stdio).map(Some)
+            spawn_shell(&simple_source(simple)?, last_status, stdio).map(Some)
         }
         Command::Simple(simple) => spawn_simple(simple, last_status, stdio),
         Command::Compound(compound, redirects) => {
             if !redirects.is_empty() {
                 return Err(ExecError::Unsupported("redirections"));
             }
-            spawn_subshell(&compound_source(compound)?, last_status, stdio).map(Some)
+            spawn_shell(&compound_source(compound)?, last_status, stdio).map(Some)
         }
         Command::FunctionDef(_) => Err(ExecError::Unsupported("function definitions")),
     }
 }
 
-/// Starts `<self> --oxsh-subshell <$?> <source>` to run `source` in a
-/// subshell environment.
-fn spawn_subshell(source: &str, last_status: i32, stdio: &StdIo) -> Result<Child, ExecError> {
+/// Starts `<self> --oxsh-subshell <$?> <options> <source>`: a child copy of the shell
+/// that runs `source` in a subshell environment (XCU 2.12).
+pub(super) fn spawn_shell(
+    source: &str,
+    last_status: i32,
+    stdio: &StdIo,
+) -> Result<Child, ExecError> {
+    // The child starts with default options; carry over the ones that are
+    // set (XCU 2.12: the subshell environment is a copy of this one). They
+    // are passed as a separate operand so that `$?` is not reset by running
+    // a `set` command before `source`.
+    let options = if noglob() { "f" } else { "" };
     let spawn = || -> io::Result<Child> {
         let mut command = std::process::Command::new(std::env::current_exe()?);
         command
             .arg(SUBSHELL_OPTION)
             .arg(last_status.to_string())
+            .arg(options)
             .arg(source);
         stdio.apply(&mut command)?;
         command.spawn()

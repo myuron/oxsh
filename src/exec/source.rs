@@ -28,6 +28,13 @@ pub fn simple_source(cmd: &SimpleCommand) -> Result<String, ExecError> {
     Ok(cmd.words.join(" "))
 }
 
+/// Shell source for a list.
+pub fn list_source(list: &List) -> Result<String, ExecError> {
+    let mut out = String::new();
+    write_list(&mut out, list)?;
+    Ok(out)
+}
+
 fn write_list(out: &mut String, list: &List) -> Result<(), ExecError> {
     for item in list {
         write_and_or(out, &item.and_or)?;
@@ -103,7 +110,12 @@ fn write_compound(out: &mut String, cmd: &CompoundCommand) -> Result<(), ExecErr
             Ok(())
         }
         CompoundCommand::BraceGroup(_) => Err(ExecError::Unsupported("brace groups")),
-        CompoundCommand::Subshell(_) => Err(ExecError::Unsupported("subshells")),
+        CompoundCommand::Subshell(list) => {
+            out.push_str("(\n");
+            write_list(out, list)?;
+            out.push(')');
+            Ok(())
+        }
         CompoundCommand::For { .. } => Err(ExecError::Unsupported("for loops")),
         CompoundCommand::Case { word, items } => {
             out.push_str("case ");
