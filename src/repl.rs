@@ -7,7 +7,7 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::AsFd;
 
-use crate::{exec, parser};
+use crate::{exec, parser, signal};
 
 /// The default primary prompt (PS1) until shell variables are available.
 const PROMPT: &str = "$ ";
@@ -25,14 +25,25 @@ pub fn run(interactive: bool) -> i32 {
             return 2;
         }
     };
+    if interactive && let Err(e) = signal::init_interactive() {
+        eprintln!("oxsh: signals: {e}");
+    }
     let mut status = 0;
     loop {
         if interactive {
             prompt(PROMPT);
         }
+        // A SIGINT that interrupted the previous command is already handled.
+        signal::take_interrupt();
         let line = match read_line(&mut input) {
             Ok(Some(line)) => line,
             Ok(None) => break,
+            // Ctrl-C at the prompt discards the partial line (XCU sh
+            // ASYNCHRONOUS EVENTS: SIGINT does not terminate the shell).
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {
+                prompt("\n");
+                continue;
+            }
             Err(e) => {
                 eprintln!("oxsh: stdin: {e}");
                 return 2;
@@ -84,7 +95,12 @@ fn read_line(input: &mut impl Read) -> io::Result<Option<String>> {
                     break;
                 }
             }
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            // Only an interrupt from SIGINT abandons the line.
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {
+                if signal::take_interrupt() {
+                    return Err(e);
+                }
+            }
             Err(e) => return Err(e),
         }
     }
