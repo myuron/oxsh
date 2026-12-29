@@ -1,0 +1,143 @@
+//! Converts a parsed command back into shell source, so that a compound
+//! command can be run by a child copy of the shell (a subshell environment,
+//! XCU 2.12) as a member of a pipeline.
+//!
+//! Only constructs the executor implements are converted; anything else is
+//! reported as unsupported, just as running it directly would be.
+
+use crate::parser::ast::{AndOr, AndOrOp, Command, CompoundCommand, List, Pipeline};
+
+use super::simple::ExecError;
+
+/// Shell source for a compound command.
+pub fn compound_source(cmd: &CompoundCommand) -> Result<String, ExecError> {
+    let mut out = String::new();
+    write_compound(&mut out, cmd)?;
+    Ok(out)
+}
+
+fn write_list(out: &mut String, list: &List) -> Result<(), ExecError> {
+    for item in list {
+        write_and_or(out, &item.and_or)?;
+        out.push_str(if item.is_async { " &\n" } else { "\n" });
+    }
+    Ok(())
+}
+
+fn write_and_or(out: &mut String, and_or: &AndOr) -> Result<(), ExecError> {
+    write_pipeline(out, &and_or.first)?;
+    for (op, pipeline) in &and_or.rest {
+        out.push_str(match op {
+            AndOrOp::And => " && ",
+            AndOrOp::Or => " || ",
+        });
+        write_pipeline(out, pipeline)?;
+    }
+    Ok(())
+}
+
+fn write_pipeline(out: &mut String, pipeline: &Pipeline) -> Result<(), ExecError> {
+    if pipeline.negated {
+        out.push_str("! ");
+    }
+    for (i, cmd) in pipeline.commands.iter().enumerate() {
+        if i > 0 {
+            out.push_str(" | ");
+        }
+        write_command(out, cmd)?;
+    }
+    Ok(())
+}
+
+fn write_command(out: &mut String, cmd: &Command) -> Result<(), ExecError> {
+    match cmd {
+        Command::Simple(simple) => {
+            if !simple.assignments.is_empty() {
+                return Err(ExecError::Unsupported("variable assignments"));
+            }
+            if !simple.redirects.is_empty() {
+                return Err(ExecError::Unsupported("redirections"));
+            }
+            // Words are kept as raw source text, quoting included.
+            out.push_str(&simple.words.join(" "));
+            Ok(())
+        }
+        Command::Compound(compound, redirects) => {
+            if !redirects.is_empty() {
+                return Err(ExecError::Unsupported("redirections"));
+            }
+            write_compound(out, compound)
+        }
+        Command::FunctionDef(_) => Err(ExecError::Unsupported("function definitions")),
+    }
+}
+
+fn write_compound(out: &mut String, cmd: &CompoundCommand) -> Result<(), ExecError> {
+    match cmd {
+        CompoundCommand::If {
+            cond,
+            then,
+            elifs,
+            else_part,
+        } => {
+            out.push_str("if\n");
+            write_list(out, cond)?;
+            out.push_str("then\n");
+            write_list(out, then)?;
+            for (cond, body) in elifs {
+                out.push_str("elif\n");
+                write_list(out, cond)?;
+                out.push_str("then\n");
+                write_list(out, body)?;
+            }
+            if let Some(body) = else_part {
+                out.push_str("else\n");
+                write_list(out, body)?;
+            }
+            out.push_str("fi");
+            Ok(())
+        }
+        CompoundCommand::BraceGroup(_) => Err(ExecError::Unsupported("brace groups")),
+        CompoundCommand::Subshell(_) => Err(ExecError::Unsupported("subshells")),
+        CompoundCommand::For { .. } => Err(ExecError::Unsupported("for loops")),
+        CompoundCommand::Case { .. } => Err(ExecError::Unsupported("case")),
+        CompoundCommand::While { .. } => Err(ExecError::Unsupported("while loops")),
+        CompoundCommand::Until { .. } => Err(ExecError::Unsupported("until loops")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parser::parse;
+
+    fn round_trip(script: &str) -> String {
+        let list = parse(script).expect("parse");
+        match &list[0].and_or.first.commands[0] {
+            Command::Compound(cmd, _) => compound_source(cmd).expect("source"),
+            other => panic!("not compound: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn issue_36_if_source_reparses_to_same_ast() {
+        let script =
+            "if ! a 'b c' && d || e | f; then g; elif h; then i; else if j; then k; fi; fi";
+        let source = round_trip(script);
+        let original = parse(script).expect("parse");
+        let reparsed = parse(&source).expect("reparse");
+        assert_eq!(original, reparsed, "{source}");
+    }
+
+    #[test]
+    fn issue_36_unsupported_compound_source() {
+        let list = parse("if true; then { a; }; fi").expect("parse");
+        let Command::Compound(cmd, _) = &list[0].and_or.first.commands[0] else {
+            panic!("not compound");
+        };
+        assert!(matches!(
+            compound_source(cmd),
+            Err(ExecError::Unsupported("brace groups"))
+        ));
+    }
+}

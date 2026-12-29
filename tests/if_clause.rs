@@ -56,3 +56,37 @@ fn issue_36_if_newlines_and_nesting() {
     );
     check("if true && false; then echo a; else echo b; fi", "b\n", 0);
 }
+
+#[test]
+fn issue_36_if_in_pipeline() {
+    check("if true; then echo a; fi | cat", "a\n", 0);
+    check("echo x | if true; then cat; fi", "x\n", 0);
+    check(
+        "echo a | if true; then cat; false; fi; echo $?",
+        "a\n1\n",
+        0,
+    );
+    check(
+        "if true; then if false; then :; else echo n; fi; fi | cat; echo $?",
+        "n\n0\n",
+        0,
+    );
+}
+
+#[test]
+fn issue_36_if_in_pipeline_sees_dollar_question() {
+    check("false; if echo $?; then true; fi | cat", "1\n", 0);
+    check(
+        "false; echo y | if true; then echo $?; cat; fi",
+        "0\ny\n",
+        0,
+    );
+}
+
+#[test]
+fn issue_36_elif_status_of_failed_command() {
+    let o = oxsh("if false; then echo a; elif ls /nonexistent; then echo b; else echo $?; fi");
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "2\n");
+    assert!(!o.stderr.is_empty());
+    assert_eq!(o.status.code(), Some(0));
+}

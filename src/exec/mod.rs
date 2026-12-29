@@ -5,6 +5,7 @@
 mod compound;
 mod pipeline;
 mod simple;
+mod source;
 
 use crate::parser::ast::{AndOr, AndOrOp, Command, List, ListItem, Pipeline};
 
@@ -18,8 +19,13 @@ pub fn run_list(list: &List) -> i32 {
     run_list_from(list, 0)
 }
 
+/// Internal option that makes the shell run `<status> <script>` as a
+/// subshell whose first command sees `<status>` as `$?`. Used to run
+/// compound commands as pipeline members.
+pub const SUBSHELL_OPTION: &str = "--oxsh-subshell";
+
 /// Executes a list whose first item sees `last_status` as `$?`.
-fn run_list_from(list: &List, last_status: i32) -> i32 {
+pub fn run_list_from(list: &List, last_status: i32) -> i32 {
     let mut status = last_status;
     for item in list {
         status = run_item(item, status);
