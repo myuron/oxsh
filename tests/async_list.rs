@@ -108,3 +108,25 @@ fn issue_15_background_stdin_from_repl_is_dev_null() {
     assert_eq!(lines.len(), 1, "stdout: {text:?}");
     assert!(lines[0].parse::<u32>().is_ok(), "stdout: {text:?}");
 }
+
+#[test]
+fn issue_15_async_not_found_sets_bang_and_zero_status() {
+    let out = oxsh("nonexistent_cmd_xyz & echo $!; echo $?");
+    let text = stdout(&out);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 2, "stdout: {text:?}");
+    assert!(lines[0].parse::<u32>().is_ok(), "$! = {:?}", lines[0]);
+    assert_eq!(lines[1], "0");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("nonexistent_cmd_xyz: not found"));
+    assert_eq!(out.status.code(), Some(0));
+}
+
+#[test]
+fn issue_15_async_not_found_updates_bang() {
+    let out = oxsh("true & echo $!; nonexistent_cmd_xyz & echo $!");
+    let text = stdout(&out);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 2, "stdout: {text:?}");
+    assert!(lines[1].parse::<u32>().is_ok(), "$! = {:?}", lines[1]);
+    assert_ne!(lines[0], lines[1]);
+}

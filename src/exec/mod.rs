@@ -10,7 +10,9 @@ use std::process::Child;
 use crate::expand::SpecialParams;
 use crate::parser::ast::{Command, List, ListItem};
 
-pub use simple::{ExecError, Mode, Outcome, execute_simple};
+pub use simple::{
+    ExecError, Mode, Outcome, REPORT_ERROR_FLAG, execute_simple, spawn_error_reporter,
+};
 
 /// Execution state that persists across lists run by the same shell.
 #[derive(Debug, Default)]
@@ -53,6 +55,14 @@ impl Shell {
             .retain_mut(|child| !matches!(child.try_wait(), Ok(Some(_)) | Err(_)));
     }
 
+    /// Records a started background process. The exit status of an
+    /// asynchronous list is zero.
+    fn started(&mut self, child: Child) -> i32 {
+        self.params.last_bg_pid = Some(child.id());
+        self.jobs.push(child);
+        0
+    }
+
     fn run_item(&mut self, item: &ListItem) -> i32 {
         let and_or = &item.and_or;
         let pipeline = &and_or.first;
@@ -79,16 +89,22 @@ impl Shell {
         match pipeline.commands.first() {
             Some(Command::Simple(cmd)) => match execute_simple(cmd, &self.params, mode) {
                 Ok(Outcome::Exited(status)) => status,
-                Ok(Outcome::Started(child)) => {
-                    self.params.last_bg_pid = Some(child.id());
-                    self.jobs.push(child);
-                    // The exit status of an asynchronous list is zero.
-                    0
-                }
-                Err(e) => {
-                    eprintln!("oxsh: {e}");
-                    if item.is_async { 0 } else { e.status() }
-                }
+                Ok(Outcome::Started(child)) => self.started(child),
+                // An asynchronous list runs in a subshell, so a command that
+                // cannot be started still fails in a child with its own PID.
+                Err(e) => match mode {
+                    Mode::Background { null_stdin } => match spawn_error_reporter(&e, null_stdin) {
+                        Ok(child) => self.started(child),
+                        Err(_) => {
+                            eprintln!("oxsh: {e}");
+                            0
+                        }
+                    },
+                    Mode::Foreground => {
+                        eprintln!("oxsh: {e}");
+                        e.status()
+                    }
+                },
             },
             Some(Command::Compound(..)) => not_supported("compound commands"),
             Some(Command::FunctionDef(_)) => not_supported("function definitions"),

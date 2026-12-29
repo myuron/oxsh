@@ -156,6 +156,25 @@ fn launch(cmd: &mut Command, mode: Mode) -> io::Result<Outcome> {
     }
 }
 
+/// Hidden first argument that makes oxsh print an error and exit; see
+/// [`spawn_error_reporter`].
+pub const REPORT_ERROR_FLAG: &str = "--oxsh-report-error";
+
+/// Starts a child process (this shell in [`REPORT_ERROR_FLAG`] mode) that
+/// prints `err` to stderr and exits with its status, so an asynchronous
+/// list whose command cannot be started still has a PID for `$!`
+/// (XCU 2.9.3.1).
+pub fn spawn_error_reporter(err: &ExecError, null_stdin: bool) -> io::Result<Child> {
+    let mut cmd = Command::new(std::env::current_exe()?);
+    cmd.arg(REPORT_ERROR_FLAG)
+        .arg(err.status().to_string())
+        .arg(err.to_string());
+    if null_stdin {
+        cmd.stdin(Stdio::null());
+    }
+    cmd.spawn()
+}
+
 /// Converts a wait status into a shell exit status (128 + signal number).
 fn exit_code(status: ExitStatus) -> i32 {
     match (status.code(), status.signal()) {
