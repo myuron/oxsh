@@ -4,6 +4,7 @@
 
 mod compound;
 mod pipeline;
+mod redirect;
 mod simple;
 mod source;
 
@@ -16,16 +17,17 @@ pub use simple::{ExecError, execute_simple};
 /// Each item sees the status of the previous one as `$?` (XCU 2.5.2); the
 /// first sees 0.
 pub fn run_list(list: &List) -> i32 {
-    run_list_after(list, 0)
+    run_list_from(list, 0)
 }
 
-/// Internal option that makes the shell run `<status> <script>` as a
-/// subshell whose first command sees `<status>` as `$?`. Used to run
+/// Internal option that makes the shell run `<status> <options> <script>` as a
+/// subshell whose first command sees `<status>` as `$?` and whose `set`
+/// options are the letters in `<options>` (only `f`). Used to run
 /// compound commands as pipeline members.
 pub const SUBSHELL_OPTION: &str = "--oxsh-subshell";
 
-/// Like [`run_list`], but the first item sees `last_status` as `$?`.
-pub fn run_list_after(list: &List, last_status: i32) -> i32 {
+/// Executes a list whose first item sees `last_status` as `$?`.
+pub fn run_list_from(list: &List, last_status: i32) -> i32 {
     let mut status = last_status;
     for item in list {
         status = run_item(item, status);
