@@ -9,7 +9,7 @@ use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 
 use super::simple::ExecError;
-use crate::expand::expand_parameters;
+use crate::expand::expand_word_status;
 use crate::parser::ast::{Redirect, RedirectKind};
 use crate::vars::Variables;
 
@@ -24,6 +24,8 @@ pub struct Redirections {
     fds: Vec<(RawFd, OwnedFd)>,
     /// Lowest number for opened and saved descriptors; above every target.
     min: RawFd,
+    /// Exit status of the last command substitution in a target word.
+    subst_status: Option<i32>,
 }
 
 impl Redirections {
@@ -42,10 +44,12 @@ impl Redirections {
             .map(|fd| fd.saturating_add(1))
             .fold(MIN_SAVE_FD, RawFd::max);
         let mut fds = Vec::with_capacity(redirects.len());
+        let mut subst_status = None;
         for r in redirects {
             let (default_fd, source) = match r.kind {
                 RedirectKind::Input => {
-                    let path = expand_parameters(&r.target, last_status, vars);
+                    let (path, s) = expand_word_status(&r.target, last_status, vars, None);
+                    subst_status = s.or(subst_status);
                     let source = File::open(&path)
                         .and_then(|file| move_above(OwnedFd::from(file), min))
                         .map_err(|err| ExecError::Open { path, err })?;
@@ -62,7 +66,17 @@ impl Redirections {
             };
             fds.push((target, source));
         }
-        Ok(Redirections { fds, min })
+        Ok(Redirections {
+            fds,
+            min,
+            subst_status,
+        })
+    }
+
+    /// Exit status of the last command substitution performed while
+    /// expanding the target words, if any.
+    pub fn subst_status(&self) -> Option<i32> {
+        self.subst_status
     }
 
     /// Returns a close-on-exec duplicate of `fd` numbered above every

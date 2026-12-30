@@ -3,7 +3,7 @@
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::io;
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::PathBuf;
@@ -11,8 +11,8 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 
 use super::redirect::Redirections;
 use crate::builtins;
-use crate::expand::expand_parameters;
 use crate::expand::glob::{expand_pathname, set_noglob};
+use crate::expand::{expand_parameters, expand_word_status};
 use crate::parser::ast::SimpleCommand;
 use crate::vars::Variables;
 
@@ -94,11 +94,14 @@ pub fn execute_simple(
     vars: &mut Variables,
 ) -> Result<i32, ExecError> {
     if cmd.words.is_empty() && cmd.redirects.is_empty() {
+        // XCU 2.9.1: the status is that of the last command substitution.
+        let mut status = 0;
         for assignment in &cmd.assignments {
-            let value = expand_parameters(&assignment.value, last_status, vars);
+            let (value, s) = expand_word_status(&assignment.value, last_status, vars, None);
+            status = s.unwrap_or(status);
             vars.set(&assignment.name, value);
         }
-        return Ok(0);
+        return Ok(status);
     }
     if let Some(status) = set_option_stub(cmd)? {
         return Ok(status);
@@ -107,8 +110,8 @@ pub fn execute_simple(
         return Ok(status);
     }
     match spawn_simple(cmd, last_status, vars, &StdIo::default())? {
-        Some(child) => wait_child(child),
-        None => Ok(0),
+        Spawned::Child(child) => wait_child(child),
+        Spawned::Done(status) => Ok(status),
     }
 }
 
@@ -163,19 +166,33 @@ pub fn wait_child(mut child: Child) -> Result<i32, ExecError> {
         .map_err(|err| exec_error("wait", err, 1))
 }
 
+/// A simple command that was started, or the status it completed with
+/// because the expansion left no command name.
+pub enum Spawned {
+    Child(Child),
+    Done(i32),
+}
+
 /// Starts a simple command with the given standard input/output without
-/// waiting for it. Returns `None` when there is no command word; its
-/// assignments then have no lasting effect.
+/// waiting for it. Returns [`Spawned::Done`] when there is no command word;
+/// its assignments then have no lasting effect.
 pub fn spawn_simple(
     cmd: &SimpleCommand,
     last_status: i32,
     vars: &Variables,
     stdio: &StdIo,
-) -> Result<Option<Child>, ExecError> {
+) -> Result<Spawned, ExecError> {
+    let stdin = stdio.stdin.as_ref().map(AsFd::as_fd);
+    let mut subst_status = None;
     let words: Vec<String> = cmd
         .words
         .iter()
-        .flat_map(|w| expand_pathname(&expand_parameters(w, last_status, vars)))
+        // Command substitution precedes pathname expansion (XCU 2.6).
+        .flat_map(|w| {
+            let (word, s) = expand_word_status(w, last_status, vars, stdin);
+            subst_status = s.or(subst_status);
+            expand_pathname(&word)
+        })
         .collect();
     // XCU 2.9.1: redirections are performed after the words are expanded.
     // XCU 2.9.2: they also take precedence over the pipeline's connections,
@@ -186,10 +203,16 @@ pub fn spawn_simple(
         stdout: unless_redirected(&stdio.stdout, 1, &redirections)?,
     };
     let stdio = &stdio;
+    let subst_status = redirections.subst_status().or(subst_status);
     // The guard restores the shell's descriptors when the command ends.
     let _redirected = redirections.apply()?;
     let Some((name, args)) = words.split_first() else {
-        return Ok(None);
+        // XCU 2.9.1: the status is that of the last command substitution,
+        // and the assignments are expanded after the redirections.
+        let status = assignment_subst_status(cmd, last_status, vars, stdin)
+            .or(subst_status)
+            .unwrap_or(0);
+        return Ok(Spawned::Done(status));
     };
     // XCU 2.9.1: assignments are expanded after the words, in order, and
     // exported to the command only.
@@ -213,7 +236,7 @@ pub fn spawn_simple(
     if name.contains('/') {
         return cmd
             .spawn(OsStr::new(name))
-            .map(Some)
+            .map(Spawned::Child)
             .map_err(|err| exec_error(name, err, 126));
     }
     // Like dash, a candidate that exists but cannot be executed does not
@@ -221,7 +244,7 @@ pub fn spawn_simple(
     let mut last_err = None;
     for candidate in search_candidates(&path, name) {
         match cmd.spawn(candidate.as_os_str()) {
-            Ok(child) => return Ok(Some(child)),
+            Ok(child) => return Ok(Spawned::Child(child)),
             Err(err) if is_missing(&err) => {}
             Err(err) => last_err = Some(err),
         }
@@ -250,6 +273,25 @@ fn command_environment(
         overrides.push((assignment.name.clone(), value));
     }
     vars.environment(&overrides)
+}
+
+/// Expands the assignments of a command without a command name, each seeing
+/// the ones before it, and returns the status of the last command
+/// substitution among them. The values are discarded.
+fn assignment_subst_status(
+    cmd: &SimpleCommand,
+    last_status: i32,
+    vars: &Variables,
+    stdin: Option<BorrowedFd<'_>>,
+) -> Option<i32> {
+    let mut scratch = vars.clone();
+    let mut status = None;
+    for assignment in &cmd.assignments {
+        let (value, s) = expand_word_status(&assignment.value, last_status, &scratch, stdin);
+        status = s.or(status);
+        scratch.set(&assignment.name, value);
+    }
+    status
 }
 
 /// A copy of the pipe end `fd` for descriptor `target`, or `None` when the

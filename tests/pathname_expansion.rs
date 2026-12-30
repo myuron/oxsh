@@ -84,3 +84,12 @@ fn issue_34_directories() {
 fn issue_34_quoted_pattern_characters_are_literal() {
     check("quoted", "touch ab; echo \"a\"* 'a'?", "ab ab\n");
 }
+
+#[test]
+fn issue_34_pathname_expansion_after_command_substitution() {
+    check(
+        "after-cmdsubst",
+        "touch a.rs b.rs; echo $(ls a.rs | sed s/a/?/); echo `ls b.rs | sed s/b/*/`",
+        "a.rs b.rs\na.rs b.rs\n",
+    );
+}
