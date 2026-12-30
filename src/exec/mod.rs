@@ -4,6 +4,7 @@
 
 mod compound;
 mod pipeline;
+mod redirect;
 mod simple;
 mod source;
 
