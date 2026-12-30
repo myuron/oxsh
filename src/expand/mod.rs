@@ -2,6 +2,10 @@
 //!
 //! Only `$?` and the unbraced form `$name` are expanded so far; the rest of
 //! parameter expansion arrives with #26 and quote removal with #35.
+//! Pathname expansion (#34) is in [`glob`].
+
+pub mod glob;
+pub mod pattern;
 
 use crate::vars::Variables;
 

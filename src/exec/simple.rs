@@ -9,7 +9,9 @@ use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
 
+use super::redirect::Redirections;
 use crate::expand::expand_parameters;
+use crate::expand::glob::{expand_pathname, set_noglob};
 use crate::parser::ast::SimpleCommand;
 use crate::vars::Variables;
 
@@ -27,6 +29,10 @@ pub enum ExecError {
         err: io::Error,
         status: i32,
     },
+    /// A redirection target could not be opened (status 2).
+    Open { path: String, err: io::Error },
+    /// A file could not be moved onto the given descriptor (status 2).
+    BadFd { fd: i64, err: io::Error },
     /// The command uses a feature that is not implemented yet.
     Unsupported(&'static str),
 }
@@ -37,7 +43,7 @@ impl ExecError {
         match self {
             ExecError::NotFound(_) => 127,
             ExecError::Exec { status, .. } => *status,
-            ExecError::Unsupported(_) => 2,
+            ExecError::Open { .. } | ExecError::BadFd { .. } | ExecError::Unsupported(_) => 2,
         }
     }
 }
@@ -47,6 +53,8 @@ impl fmt::Display for ExecError {
         match self {
             ExecError::NotFound(name) => write!(f, "{name}: not found"),
             ExecError::Exec { name, err, .. } => write!(f, "{name}: {}", describe(err)),
+            ExecError::Open { path, err } => write!(f, "cannot open {path}: {}", describe(err)),
+            ExecError::BadFd { fd, err } => write!(f, "{fd}: {}", describe(err)),
             ExecError::Unsupported(what) => write!(f, "{what}: not supported yet"),
         }
     }
@@ -64,7 +72,7 @@ pub struct StdIo {
 impl StdIo {
     /// Applies the descriptors to `command`, duplicating them so that each
     /// spawn attempt (PATH search, script fallback) gets its own copy.
-    fn apply(&self, command: &mut Command) -> io::Result<()> {
+    pub(super) fn apply(&self, command: &mut Command) -> io::Result<()> {
         if let Some(fd) = &self.stdin {
             command.stdin(Stdio::from(fd.try_clone()?));
         }
@@ -91,10 +99,32 @@ pub fn execute_simple(
         }
         return Ok(0);
     }
+    if let Some(status) = set_option_stub(cmd)? {
+        return Ok(status);
+    }
     match spawn_simple(cmd, last_status, vars, &StdIo::default())? {
         Some(child) => wait_child(child),
         None => Ok(0),
     }
+}
+
+/// Minimal stand-in for the `set` special built-in (#53) that only toggles
+/// `noglob` with `set -f` / `set +f`, so that pathname expansion (#34) can
+/// be switched off. Returns `None` if `cmd` is not a `set` command.
+fn set_option_stub(cmd: &SimpleCommand) -> Result<Option<i32>, ExecError> {
+    let Some((name, args)) = cmd.words.split_first() else {
+        return Ok(None);
+    };
+    if name != "set" || !cmd.assignments.is_empty() || !cmd.redirects.is_empty() {
+        return Ok(None);
+    }
+    if args.is_empty() || args.iter().any(|a| a != "-f" && a != "+f") {
+        return Err(ExecError::Unsupported("set"));
+    }
+    for arg in args {
+        set_noglob(arg == "-f");
+    }
+    Ok(Some(0))
 }
 
 /// Waits for `child` and returns its exit status.
@@ -114,14 +144,22 @@ pub fn spawn_simple(
     vars: &Variables,
     stdio: &StdIo,
 ) -> Result<Option<Child>, ExecError> {
-    if !cmd.redirects.is_empty() {
-        return Err(ExecError::Unsupported("redirections"));
-    }
     let words: Vec<String> = cmd
         .words
         .iter()
-        .map(|w| expand_parameters(w, last_status, vars))
+        .flat_map(|w| expand_pathname(&expand_parameters(w, last_status, vars)))
         .collect();
+    // XCU 2.9.1: redirections are performed after the words are expanded.
+    // XCU 2.9.2: they also take precedence over the pipeline's connections,
+    // so a pipe end is not given for a descriptor the command redirects.
+    let redirections = Redirections::open(&cmd.redirects, last_status, vars)?;
+    let stdio = StdIo {
+        stdin: unless_redirected(&stdio.stdin, 0, &redirections)?,
+        stdout: unless_redirected(&stdio.stdout, 1, &redirections)?,
+    };
+    let stdio = &stdio;
+    // The guard restores the shell's descriptors when the command ends.
+    let _redirected = redirections.apply()?;
     let Some((name, args)) = words.split_first() else {
         return Ok(None);
     };
@@ -184,6 +222,29 @@ fn command_environment(
         overrides.push((assignment.name.clone(), value));
     }
     vars.environment(&overrides)
+}
+
+/// A copy of the pipe end `fd` for descriptor `target`, or `None` when the
+/// command redirects `target` itself.
+fn unless_redirected(
+    fd: &Option<OwnedFd>,
+    target: i32,
+    redirections: &Redirections,
+) -> Result<Option<OwnedFd>, ExecError> {
+    match fd {
+        Some(fd) if !redirections.redirects(target) => {
+            // A plain try_clone() may land on a redirection target and be
+            // closed by apply(); keep the copy above every target instead.
+            redirections
+                .dup_above(fd)
+                .map(Some)
+                .map_err(|err| ExecError::BadFd {
+                    fd: target.into(),
+                    err,
+                })
+        }
+        _ => Ok(None),
+    }
 }
 
 /// Yields `dir/name` for each `PATH` entry; an empty entry means `.`.

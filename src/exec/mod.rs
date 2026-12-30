@@ -1,10 +1,12 @@
 //! Command execution (POSIX.1-2017 XCU 2.9).
 //!
-//! Only simple commands that name external utilities are supported so far;
-//! other constructs report an error until their issues are implemented.
+//! Constructs that are not implemented yet report an error.
 
+mod compound;
 mod pipeline;
+mod redirect;
 mod simple;
+mod source;
 
 use crate::parser::ast::{AndOr, AndOrOp, Command, List, ListItem, Pipeline};
 use crate::vars::Variables;
@@ -16,7 +18,20 @@ pub use simple::{ExecError, execute_simple};
 /// Each item sees the status of the previous one as `$?` (XCU 2.5.2); the
 /// first sees 0. Assignments update `vars` (XCU 2.9.1).
 pub fn run_list(list: &List, vars: &mut Variables) -> i32 {
-    let mut status = 0;
+    run_list_from(list, 0, vars)
+}
+
+/// Internal option that makes the shell run
+/// `<status> <options> <script> [name=value...]` as a subshell whose first
+/// command sees `<status>` as `$?`, whose `set` options are the letters in
+/// `<options>` (only `f`), and which also has the unexported variables
+/// given as `name=value` operands (XCU 2.12). Used to run compound commands
+/// in a child copy of the shell.
+pub const SUBSHELL_OPTION: &str = "--oxsh-subshell";
+
+/// Executes a list whose first item sees `last_status` as `$?`.
+pub fn run_list_from(list: &List, last_status: i32, vars: &mut Variables) -> i32 {
+    let mut status = last_status;
     for item in list {
         status = run_item(item, status, vars);
     }
@@ -69,7 +84,9 @@ fn run_commands(commands: &[Command], last_status: i32, vars: &mut Variables) ->
                 e.status()
             }
         },
-        Some(Command::Compound(..)) => not_supported("compound commands"),
+        Some(Command::Compound(cmd, redirects)) => {
+            compound::run_compound(cmd, redirects, last_status, vars)
+        }
         Some(Command::FunctionDef(_)) => not_supported("function definitions"),
         None => 0,
     }
