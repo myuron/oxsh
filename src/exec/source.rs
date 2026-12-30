@@ -59,14 +59,17 @@ fn write_pipeline(out: &mut String, pipeline: &Pipeline) -> Result<(), ExecError
 fn write_command(out: &mut String, cmd: &Command) -> Result<(), ExecError> {
     match cmd {
         Command::Simple(simple) => {
-            if !simple.assignments.is_empty() {
-                return Err(ExecError::Unsupported("variable assignments"));
-            }
             if !simple.redirects.is_empty() {
                 return Err(ExecError::Unsupported("redirections"));
             }
-            // Words are kept as raw source text, quoting included.
-            out.push_str(&simple.words.join(" "));
+            // Assignment values and words are kept as raw source text,
+            // quoting included.
+            let assignments = simple
+                .assignments
+                .iter()
+                .map(|a| format!("{}={}", a.name, a.value));
+            let words = simple.words.iter().cloned();
+            out.push_str(&assignments.chain(words).collect::<Vec<_>>().join(" "));
             Ok(())
         }
         Command::Compound(compound, redirects) => {
@@ -188,6 +191,15 @@ mod tests {
             let reparsed = parse(&source).expect("reparse");
             assert_eq!(original, reparsed, "{source}");
         }
+    }
+
+    #[test]
+    fn issue_22_assignment_source_reparses_to_same_ast() {
+        let script = "if A=1 B='x y' c \"$A\"; then D=$A; fi";
+        let source = round_trip(script);
+        let original = parse(script).expect("parse");
+        let reparsed = parse(&source).expect("reparse");
+        assert_eq!(original, reparsed, "{source}");
     }
 
     #[test]
