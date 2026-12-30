@@ -40,17 +40,25 @@ fn main() -> ExitCode {
     exit(status)
 }
 
-/// Runs the `<status> <options> <script>` operands of
+/// Runs the `<status> <options> <script> [name=value...]` operands of
 /// [`exec::SUBSHELL_OPTION`].
 fn run_subshell(args: &[String]) -> i32 {
-    let [status, options, script] = args else {
+    let [status, options, script, assignments @ ..] = args else {
         eprintln!("oxsh: {}: bad arguments", exec::SUBSHELL_OPTION);
         return 2;
     };
     let last_status = status.parse().unwrap_or(0);
     expand::glob::set_noglob(options.contains('f'));
+    let mut vars = Variables::from_env();
+    for assignment in assignments {
+        let Some((name, value)) = assignment.split_once('=') else {
+            eprintln!("oxsh: {}: bad arguments", exec::SUBSHELL_OPTION);
+            return 2;
+        };
+        vars.set(name, value.to_string());
+    }
     match parser::parse(script) {
-        Ok(list) => exec::run_list_from(&list, last_status, &mut Variables::from_env()),
+        Ok(list) => exec::run_list_from(&list, last_status, &mut vars),
         Err(e) => {
             eprintln!("oxsh: {e}");
             2

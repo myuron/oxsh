@@ -66,6 +66,15 @@ impl Variables {
         self.map.get(name).is_some_and(|v| v.exported)
     }
 
+    /// Every variable that is set but not marked for export, as
+    /// `(name, value)` pairs.
+    pub fn unexported(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.map
+            .iter()
+            .filter(|(_, v)| !v.exported)
+            .map(|(k, v)| (k.as_str(), v.value.as_str()))
+    }
+
     /// The environment for a command: every exported variable, with the
     /// command's prefix assignments `overrides` added or replacing them
     /// (XCU 2.9.1: prefix assignments are exported to the command).
@@ -105,6 +114,7 @@ mod tests {
         vars.set("A", "1".into());
         assert!(!vars.is_exported("A"));
         assert!(vars.environment(&[]).is_empty());
+        assert_eq!(vars.unexported().collect::<Vec<_>>(), vec![("A", "1")]);
     }
 
     #[test]

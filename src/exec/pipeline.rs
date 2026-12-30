@@ -103,7 +103,7 @@ fn spawn_compound(
 pub(super) fn spawn_shell(
     source: &str,
     last_status: i32,
-    _vars: &Variables,
+    vars: &Variables,
     stdio: &StdIo,
 ) -> Result<Child, ExecError> {
     // The child starts with default options; carry over the ones that are
@@ -117,7 +117,13 @@ pub(super) fn spawn_shell(
             .arg(SUBSHELL_OPTION)
             .arg(last_status.to_string())
             .arg(options)
-            .arg(source);
+            .arg(source)
+            // Exported variables travel in the environment and unexported
+            // ones as `name=value` operands, so that both keep their
+            // current values and export attributes in the subshell.
+            .args(vars.unexported().map(|(k, v)| format!("{k}={v}")))
+            .env_clear()
+            .envs(vars.environment(&[]));
         stdio.apply(&mut command)?;
         command.spawn()
     };

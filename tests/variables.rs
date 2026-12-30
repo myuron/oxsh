@@ -145,3 +145,34 @@ fn issue_22_path_assignment_then_status() {
     assert_eq!(stdout(&out), "127\n");
     assert!(!out.stderr.is_empty());
 }
+
+#[test]
+fn issue_22_subshell_sees_unexported_variables() {
+    let out = oxsh("a=1; (echo $a; a=2; echo $a); echo $a");
+    assert_eq!(stdout(&out), "1\n2\n1\n");
+    assert!(out.stderr.is_empty());
+    assert_eq!(out.status.code(), Some(0));
+}
+
+#[test]
+fn issue_22_compound_pipeline_member_sees_unexported_variables() {
+    let out = oxsh("a=1; if true; then echo $a; fi | cat");
+    assert_eq!(stdout(&out), "1\n");
+}
+
+#[test]
+fn issue_22_subshell_keeps_variables_unexported() {
+    let out = oxsh("a=1; (printenv a); echo $?");
+    assert_eq!(stdout(&out), "1\n");
+}
+
+#[test]
+fn issue_22_subshell_sees_updated_exported_variable() {
+    let out = Command::new(env!("CARGO_BIN_EXE_oxsh"))
+        .arg("-c")
+        .arg("OXSH_T=new; (printenv OXSH_T)")
+        .env("OXSH_T", "old")
+        .output()
+        .expect("failed to run oxsh");
+    assert_eq!(stdout(&out), "new\n");
+}
