@@ -29,7 +29,7 @@ argument-hint: [並列数]
 
 ## 3. 新しい issue に着手する
 
-進行中の PR と起動中の implementer の合計が並列数未満なら、`suggest` から空きの数だけ選び、**issue-implementer** を issue ごとに 1 つずつ、並列に起動する（issue 番号だけ渡す）。
+進行中の PR と起動中の implementer の合計（ラベル needs-human の付いた PR は数えない）が並列数未満なら、`suggest` から空きの数だけ選び、**issue-implementer** を issue ごとに 1 つずつ、並列に起動する（issue 番号だけ渡す）。
 
 報告の扱い:
 

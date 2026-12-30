@@ -7,12 +7,17 @@ set -uo pipefail
 K=${1:-3}
 DEPS="$(dirname "$0")/deps.tsv"
 issues=$(gh issue list --state open --limit 500 --json number,labels --jq '.[] | "\(.number) \([.labels[].name] | join(","))"')
-prs=$(gh pr list --state open --limit 200 --json number,headRefName --jq '.[] | "\(.number) \(.headRefName)"')
-declare -A open lab dep area prog
+prs=$(gh pr list --state open --limit 200 --json number,headRefName,labels --jq '.[] | "\(.number) \(.headRefName) \([.labels[].name] | join(","))"')
+declare -A open lab dep area prog parked
 while read -r n l; do [ -n "$n" ] && { open[$n]=1; lab[$n]=",$l,"; }; done <<<"$issues"
-while read -r p b; do [[ "$b" =~ ^issue-([0-9]+)- ]] && prog[${BASH_REMATCH[1]}]=$p; done <<<"$prs"
+while read -r p b l; do
+  [[ "$b" =~ ^issue-([0-9]+)- ]] || continue
+  prog[${BASH_REMATCH[1]}]=$p
+  [[ ",$l," == *,needs-human,* ]] && parked[${BASH_REMATCH[1]}]=1
+done <<<"$prs"
 while IFS=$'\t' read -r n a d; do [[ "$n" =~ ^[0-9]+$ ]] || continue; area[$n]=$a; dep[$n]=$d; done <"$DEPS"
-busy=","; for n in "${!prog[@]}"; do busy+="${area[$n]:-?},"; done
+# needs-human の付いた PR は並列の枠に数えず、その area も空いているものとして扱う
+busy=","; for n in "${!prog[@]}"; do [ -n "${parked[$n]:-}" ] && continue; busy+="${area[$n]:-?},"; done
 ready=(); blocked=(); human=(); unknown=()
 for n in $(printf '%s\n' "${!open[@]}" | sort -n); do
   [ -n "${prog[$n]:-}" ] && continue
