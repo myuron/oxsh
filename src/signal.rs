@@ -60,6 +60,19 @@ fn is_ignored(sig: libc::c_int) -> io::Result<bool> {
     Ok(old.sa_sigaction == libc::SIG_IGN)
 }
 
+/// Exit status of a command line cut short by SIGINT (128 + SIGINT).
+pub const INTERRUPT_STATUS: i32 = 128 + libc::SIGINT;
+
+/// Returns whether SIGINT arrived and is still pending, without clearing it.
+///
+/// The executor checks this after each command and before each list item,
+/// AND-OR operand and loop iteration, so that Ctrl-C abandons the whole
+/// command line. The flag can only be set once [`init_interactive`] has
+/// run, so a non-interactive shell is not affected.
+pub fn interrupted() -> bool {
+    INTERRUPTED.load(Ordering::SeqCst)
+}
+
 /// Returns whether SIGINT arrived since the last call, and clears the flag.
 pub fn take_interrupt() -> bool {
     INTERRUPTED.swap(false, Ordering::SeqCst)

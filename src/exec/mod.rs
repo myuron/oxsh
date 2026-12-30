@@ -9,6 +9,7 @@ mod simple;
 mod source;
 
 use crate::parser::ast::{AndOr, AndOrOp, Command, List, ListItem, Pipeline};
+use crate::signal;
 
 pub use simple::{ExecError, execute_simple};
 
@@ -30,6 +31,9 @@ pub const SUBSHELL_OPTION: &str = "--oxsh-subshell";
 pub fn run_list_from(list: &List, last_status: i32) -> i32 {
     let mut status = last_status;
     for item in list {
+        if signal::interrupted() {
+            return signal::INTERRUPT_STATUS;
+        }
         status = run_item(item, status);
     }
     status
@@ -48,6 +52,9 @@ fn run_item(item: &ListItem, last_status: i32) -> i32 {
 fn run_and_or(and_or: &AndOr, last_status: i32) -> i32 {
     let mut status = run_pipeline(&and_or.first, last_status);
     for (op, pipeline) in &and_or.rest {
+        if signal::interrupted() {
+            return signal::INTERRUPT_STATUS;
+        }
         let run = match op {
             AndOrOp::And => status == 0,
             AndOrOp::Or => status != 0,
@@ -69,7 +76,18 @@ fn run_pipeline(pipeline: &Pipeline, last_status: i32) -> i32 {
     }
 }
 
+/// Runs a pipeline's commands. If SIGINT arrived while they ran (interactive
+/// shell only), the status is that of an interrupted command.
 fn run_commands(commands: &[Command], last_status: i32) -> i32 {
+    let status = run_commands_inner(commands, last_status);
+    if signal::interrupted() {
+        signal::INTERRUPT_STATUS
+    } else {
+        status
+    }
+}
+
+fn run_commands_inner(commands: &[Command], last_status: i32) -> i32 {
     if commands.len() > 1 {
         return pipeline::run_pipeline(commands, last_status);
     }
