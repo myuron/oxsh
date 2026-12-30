@@ -133,8 +133,10 @@ pub struct Parser {
     /// Index of a word to check for alias substitution because the alias
     /// value before it ended in a blank (XCU 2.3.1).
     alias_next: Option<usize>,
-    /// Aliases expanded so far for the current command-name word.
-    alias_seen: Vec<String>,
+    /// Aliases being expanded, each with the end (exclusive) of the tokens
+    /// its value was replaced by; an alias is in use while `pos` is before
+    /// that end (XCU 2.3.1).
+    alias_seen: Vec<(String, usize)>,
     /// Position where `begin_command` last substituted aliases.
     alias_checked: Option<usize>,
 }

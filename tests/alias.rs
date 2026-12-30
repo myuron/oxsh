@@ -163,3 +163,44 @@ fn issue_43_alias_in_if_pipeline_member() {
         0,
     );
 }
+
+#[test]
+fn issue_43_self_reference_in_later_command_of_value() {
+    for script in ["alias a='echo x; a'\na", "alias a='echo x && a'\na"] {
+        check(script, "x\n", "oxsh: a: not found\n", 127);
+    }
+    check("alias a='echo x | a'\na", "", "oxsh: a: not found\n", 127);
+}
+
+#[test]
+fn issue_43_mutual_reference_in_later_command_of_value() {
+    check(
+        "alias a='b; echo y' b='a; echo z'\na",
+        "z\ny\n",
+        "oxsh: a: not found\n",
+        0,
+    );
+}
+
+#[test]
+fn issue_43_alias_after_its_expansion_is_expanded_again() {
+    check("alias a='echo x'\na; a", "x\nx\n", "", 0);
+    check(
+        "alias a=\na a; echo s",
+        "",
+        "oxsh: syntax error: \";\" unexpected\n",
+        2,
+    );
+}
+
+#[test]
+fn issue_43_unalias_invalid_option() {
+    check(
+        "alias a=b\nunalias -x a\necho $?\nalias",
+        "2\na='b'\n",
+        "oxsh: unalias: -x: invalid option\n",
+        0,
+    );
+    check("unalias -- -x", "", "oxsh: unalias: -x not found\n", 1);
+    check("unalias -", "", "oxsh: unalias: - not found\n", 1);
+}

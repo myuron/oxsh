@@ -19,7 +19,6 @@ impl Parser {
         if self.alias_next.is_some_and(|i| i <= self.pos) {
             self.alias_next = None;
         }
-        self.alias_seen.clear();
         self.expand_command_alias()?;
         self.alias_checked = Some(self.pos);
         Ok(())
@@ -40,25 +39,35 @@ impl Parser {
 
     /// Substitutes aliases for the word at the current position, which must
     /// be in command-name position. The value's first word is checked again,
-    /// but an alias is not expanded inside its own expansion. Aliases already
-    /// expanded for this word are recorded in `alias_seen`, which the caller
-    /// clears when a new command starts.
+    /// but an alias is not expanded inside its own expansion: while the
+    /// current position is within the tokens its value was replaced by,
+    /// including the commands after the first one in that value.
     pub(super) fn expand_command_alias(&mut self) -> PResult<()> {
-        while let Some(Token::Word(word)) = self.peek() {
-            if !alias::is_alias_name(word) || self.alias_seen.contains(word) {
+        loop {
+            let pos = self.pos;
+            self.alias_seen.retain(|(_, end)| pos < *end);
+            let Some(Token::Word(word)) = self.peek() else {
+                break;
+            };
+            if !alias::is_alias_name(word) || self.alias_seen.iter().any(|(w, _)| w == word) {
                 break;
             }
             let Some(value) = alias::lookup(word) else {
                 break;
             };
             let word = word.clone();
-            self.alias_seen.push(word);
             let (tokens, lex_error) = tokenize_partial(&value);
             if let Some(e) = lex_error {
                 return Err(ParseError::Lex(e));
             }
             let len = tokens.len();
             self.tokens.splice(self.pos..=self.pos, tokens);
+            // The expansions this word is part of (all entries left, as
+            // they contain `pos`) grow with its value.
+            for (_, end) in &mut self.alias_seen {
+                *end = *end + len - 1;
+            }
+            self.alias_seen.push((word, self.pos + len));
             // A pending check of the word after an enclosing alias's value
             // moves with the tokens after the substituted word.
             if let Some(i) = self.alias_next.filter(|&i| i > self.pos) {
@@ -76,7 +85,6 @@ impl Parser {
     pub(super) fn expand_following_alias(&mut self) -> PResult<()> {
         if self.alias_next == Some(self.pos) {
             self.alias_next = None;
-            self.alias_seen.clear();
             self.expand_command_alias()?;
         }
         Ok(())
