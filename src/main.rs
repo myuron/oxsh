@@ -1,7 +1,7 @@
 use std::io::IsTerminal;
 use std::process::ExitCode;
 
-use oxsh::{exec, parser, repl};
+use oxsh::{exec, expand, parser, repl};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
@@ -14,6 +14,7 @@ fn main() -> ExitCode {
             return exit(repl::run(interactive));
         }
         Some("-i") if args.len() == 2 => return exit(repl::run(true)),
+        Some(exec::SUBSHELL_OPTION) => return exit(run_subshell(&args[2..])),
         Some("-c") => match args.get(2) {
             Some(script) => script.clone(),
             None => return usage(),
@@ -35,6 +36,24 @@ fn main() -> ExitCode {
         }
     };
     exit(status)
+}
+
+/// Runs the `<status> <options> <script>` operands of
+/// [`exec::SUBSHELL_OPTION`].
+fn run_subshell(args: &[String]) -> i32 {
+    let [status, options, script] = args else {
+        eprintln!("oxsh: {}: bad arguments", exec::SUBSHELL_OPTION);
+        return 2;
+    };
+    let last_status = status.parse().unwrap_or(0);
+    expand::glob::set_noglob(options.contains('f'));
+    match parser::parse(script) {
+        Ok(list) => exec::run_list_from(&list, last_status),
+        Err(e) => {
+            eprintln!("oxsh: {e}");
+            2
+        }
+    }
 }
 
 fn exit(status: i32) -> ExitCode {

@@ -3,13 +3,19 @@
 //! Every command is started before any is waited for, with the standard
 //! output of each connected to the standard input of the next. The exit
 //! status of the pipeline is that of the last command.
+//!
+//! A compound command in a pipeline runs in a subshell environment
+//! (XCU 2.12): a child copy of this shell is started on its source text.
 
 use std::io;
 use std::os::fd::OwnedFd;
 use std::process::Child;
 
+use super::SUBSHELL_OPTION;
 use super::simple::{ExecError, StdIo, describe, spawn_simple, wait_child};
-use crate::parser::ast::Command;
+use super::source::compound_source;
+use crate::expand::glob::noglob;
+use crate::parser::ast::{Command, CompoundCommand, Redirect};
 
 /// A pipeline member that was started, or the status it ended with if it
 /// could not be started.
@@ -67,9 +73,54 @@ fn spawn_member(
 ) -> Result<Option<Child>, ExecError> {
     match cmd {
         Command::Simple(simple) => spawn_simple(simple, last_status, stdio),
-        Command::Compound(..) => Err(ExecError::Unsupported("compound commands")),
+        Command::Compound(compound, redirects) => {
+            spawn_compound(compound, redirects, last_status, stdio).map(Some)
+        }
         Command::FunctionDef(_) => Err(ExecError::Unsupported("function definitions")),
     }
+}
+
+/// Starts `<self> --oxsh-subshell <$?> <options> <source>` to run a compound command.
+fn spawn_compound(
+    cmd: &CompoundCommand,
+    redirects: &[Redirect],
+    last_status: i32,
+    stdio: &StdIo,
+) -> Result<Child, ExecError> {
+    if !redirects.is_empty() {
+        return Err(ExecError::Unsupported("redirections"));
+    }
+    let source = compound_source(cmd)?;
+    spawn_shell(&source, last_status, stdio)
+}
+
+/// Starts `<self> --oxsh-subshell <$?> <options> <source>`: a child copy of the shell
+/// that runs `source` in a subshell environment (XCU 2.12).
+pub(super) fn spawn_shell(
+    source: &str,
+    last_status: i32,
+    stdio: &StdIo,
+) -> Result<Child, ExecError> {
+    // The child starts with default options; carry over the ones that are
+    // set (XCU 2.12: the subshell environment is a copy of this one). They
+    // are passed as a separate operand so that `$?` is not reset by running
+    // a `set` command before `source`.
+    let options = if noglob() { "f" } else { "" };
+    let spawn = || -> io::Result<Child> {
+        let mut command = std::process::Command::new(std::env::current_exe()?);
+        command
+            .arg(SUBSHELL_OPTION)
+            .arg(last_status.to_string())
+            .arg(options)
+            .arg(source);
+        stdio.apply(&mut command)?;
+        command.spawn()
+    };
+    spawn().map_err(|err| ExecError::Exec {
+        name: "subshell".to_string(),
+        err,
+        status: 2,
+    })
 }
 
 /// Waits for every member and returns the status of the last one.
