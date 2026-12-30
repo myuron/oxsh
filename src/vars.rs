@@ -14,6 +14,8 @@ struct Var {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Variables {
     map: HashMap<String, Var>,
+    /// `$!`; kept here because it is part of the shell state words see.
+    last_bg_pid: Option<u32>,
 }
 
 impl Variables {
@@ -66,6 +68,15 @@ impl Variables {
         self.map.get(name).is_some_and(|v| v.exported)
     }
 
+    /// `$!`: process ID of the most recent background command, if any.
+    pub fn last_bg_pid(&self) -> Option<u32> {
+        self.last_bg_pid
+    }
+
+    /// Records `pid` as the value of `$!` (XCU 2.5.2).
+    pub fn set_last_bg_pid(&mut self, pid: u32) {
+        self.last_bg_pid = Some(pid);
+    }
     /// Every variable that is set but not marked for export, as
     /// `(name, value)` pairs.
     pub fn unexported(&self) -> impl Iterator<Item = (&str, &str)> {

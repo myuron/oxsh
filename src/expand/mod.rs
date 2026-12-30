@@ -1,6 +1,6 @@
 //! Word expansion (XCU 2.6).
 //!
-//! Only `$?` and the unbraced form `$name` are expanded so far; the rest of
+//! Only `$?`, `$!` and the unbraced form `$name` are expanded so far; the rest of
 //! parameter expansion arrives with #26 and quote removal with #35.
 //! Pathname expansion (#34) is in [`glob`].
 
@@ -10,7 +10,8 @@ pub mod pattern;
 use crate::vars::Variables;
 
 /// Replaces each unquoted or double-quoted `$?` in `word` with `status`
-/// (XCU 2.5.2) and each `$name` with the value of the variable `name`, or
+/// and each `$!` with the last background PID, or nothing when none
+/// (XCU 2.5.2), and each `$name` with the value of the variable `name`, or
 /// nothing when it is unset (XCU 2.6.2). Text inside single quotes and
 /// backslash-escaped `$` are left untouched.
 pub fn expand_parameters(word: &str, status: i32, vars: &Variables) -> String {
@@ -32,6 +33,13 @@ pub fn expand_parameters(word: &str, status: i32, vars: &Variables) -> String {
             '$' if !in_single && chars.peek() == Some(&'?') => {
                 chars.next();
                 out.push_str(&status.to_string());
+                continue;
+            }
+            '$' if !in_single && chars.peek() == Some(&'!') => {
+                chars.next();
+                if let Some(pid) = vars.last_bg_pid() {
+                    out.push_str(&pid.to_string());
+                }
                 continue;
             }
             '$' if !in_single && chars.peek().is_some_and(|&n| is_name_start(n)) => {
@@ -81,6 +89,17 @@ mod tests {
         assert_eq!(expand_exit_status("'$?'", 1), "'$?'");
         assert_eq!(expand_exit_status("\\$?", 1), "\\$?");
         assert_eq!(expand_exit_status("\"'\"$?", 2), "\"'\"2");
+    }
+
+    #[test]
+    fn issue_15_expands_dollar_bang() {
+        let mut set = Variables::new();
+        set.set_last_bg_pid(42);
+        assert_eq!(expand_parameters("$!", 0, &set), "42");
+        assert_eq!(expand_parameters("a$!b", 0, &Variables::new()), "ab");
+        assert_eq!(expand_parameters("'$!'", 0, &set), "'$!'");
+        assert_eq!(expand_parameters("\\$!", 0, &set), "\\$!");
+        assert_eq!(expand_parameters("\"$!\"", 0, &set), "\"42\"");
     }
 
     #[test]

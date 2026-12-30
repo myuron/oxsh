@@ -26,6 +26,7 @@ pub fn run(interactive: bool) -> i32 {
             return 2;
         }
     };
+    exec::set_interactive(interactive);
     let mut status = 0;
     let mut vars = Variables::from_env();
     loop {

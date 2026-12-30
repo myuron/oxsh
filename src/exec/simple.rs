@@ -2,6 +2,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fmt;
+use std::fs::File;
 use std::io;
 use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
@@ -63,6 +64,85 @@ impl fmt::Display for ExecError {
 
 impl std::error::Error for ExecError {}
 
+/// How a simple command is run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// Wait for the command to finish.
+    Foreground,
+    /// Start the command and return without waiting (XCU 2.9.3.1).
+    /// `null_stdin` redirects its standard input from `/dev/null`, as
+    /// required when job control is disabled.
+    Background { null_stdin: bool },
+}
+
+/// Result of running a simple command.
+#[derive(Debug)]
+pub enum Outcome {
+    /// The command finished with this exit status.
+    Exited(i32),
+    /// The command was started in the background.
+    Started(Child),
+}
+
+/// Executes a simple command in the given mode.
+///
+/// `last_status` is the value of `$?` while expanding the words. In the
+/// foreground, a command without a command word applies its assignments
+/// to `vars` (XCU 2.9.1); in the background it runs in a subshell
+/// environment (XCU 2.9.3.1), so they have no lasting effect.
+pub fn execute_simple(
+    cmd: &SimpleCommand,
+    last_status: i32,
+    vars: &mut Variables,
+    mode: Mode,
+) -> Result<Outcome, ExecError> {
+    match mode {
+        Mode::Foreground => {
+            if cmd.words.is_empty() && cmd.redirects.is_empty() {
+                for assignment in &cmd.assignments {
+                    let value = expand_parameters(&assignment.value, last_status, vars);
+                    vars.set(&assignment.name, value);
+                }
+                return Ok(Outcome::Exited(0));
+            }
+            if let Some(status) = set_option_stub(cmd, true)? {
+                return Ok(Outcome::Exited(status));
+            }
+            if let Some(status) = run_builtin(cmd, last_status, vars)? {
+                return Ok(Outcome::Exited(status));
+            }
+            match spawn_simple(cmd, last_status, vars, &StdIo::default())? {
+                Some(child) => wait_child(child).map(Outcome::Exited),
+                None => Ok(Outcome::Exited(0)),
+            }
+        }
+        Mode::Background { null_stdin } => {
+            // `set` runs in a subshell environment (XCU 2.9.3.1), so the
+            // option change does not reach the shell.
+            if let Some(status) = set_option_stub(cmd, false)? {
+                return Ok(Outcome::Exited(status));
+            }
+            let stdio = StdIo {
+                stdin: if null_stdin {
+                    Some(dev_null().map_err(|err| exec_error("/dev/null", err, 2))?)
+                } else {
+                    None
+                },
+                stdout: None,
+            };
+            Ok(match spawn_simple(cmd, last_status, vars, &stdio)? {
+                Some(child) => Outcome::Started(child),
+                None => Outcome::Exited(0),
+            })
+        }
+    }
+}
+
+/// Opens `/dev/null` for reading.
+fn dev_null() -> io::Result<OwnedFd> {
+    File::open("/dev/null").map(OwnedFd::from)
+}
+
 /// Standard input/output for a command; `None` inherits the shell's.
 #[derive(Debug, Default)]
 pub struct StdIo {
@@ -84,38 +164,11 @@ impl StdIo {
     }
 }
 
-/// Executes a simple command and returns its exit status.
-///
-/// `last_status` is the value of `$?` while expanding the words. Without a
-/// command word the assignments are applied to `vars` (XCU 2.9.1).
-pub fn execute_simple(
-    cmd: &SimpleCommand,
-    last_status: i32,
-    vars: &mut Variables,
-) -> Result<i32, ExecError> {
-    if cmd.words.is_empty() && cmd.redirects.is_empty() {
-        for assignment in &cmd.assignments {
-            let value = expand_parameters(&assignment.value, last_status, vars);
-            vars.set(&assignment.name, value);
-        }
-        return Ok(0);
-    }
-    if let Some(status) = set_option_stub(cmd)? {
-        return Ok(status);
-    }
-    if let Some(status) = run_builtin(cmd, last_status, vars)? {
-        return Ok(status);
-    }
-    match spawn_simple(cmd, last_status, vars, &StdIo::default())? {
-        Some(child) => wait_child(child),
-        None => Ok(0),
-    }
-}
-
 /// Minimal stand-in for the `set` special built-in (#53) that only toggles
 /// `noglob` with `set -f` / `set +f`, so that pathname expansion (#34) can
-/// be switched off. Returns `None` if `cmd` is not a `set` command.
-fn set_option_stub(cmd: &SimpleCommand) -> Result<Option<i32>, ExecError> {
+/// be switched off. Returns `None` if `cmd` is not a `set` command. The
+/// option is changed only if `apply` is true.
+fn set_option_stub(cmd: &SimpleCommand, apply: bool) -> Result<Option<i32>, ExecError> {
     let Some((name, args)) = cmd.words.split_first() else {
         return Ok(None);
     };
@@ -125,8 +178,10 @@ fn set_option_stub(cmd: &SimpleCommand) -> Result<Option<i32>, ExecError> {
     if args.is_empty() || args.iter().any(|a| a != "-f" && a != "+f") {
         return Err(ExecError::Unsupported("set"));
     }
-    for arg in args {
-        set_noglob(arg == "-f");
+    if apply {
+        for arg in args {
+            set_noglob(arg == "-f");
+        }
     }
     Ok(Some(0))
 }
@@ -324,6 +379,25 @@ impl Spawn<'_> {
             .envs(self.env.iter().map(|(k, v)| (k, v)));
         self.stdio.apply(command)
     }
+}
+
+/// Hidden first argument that makes oxsh print an error and exit; see
+/// [`spawn_error_reporter`].
+pub const REPORT_ERROR_FLAG: &str = "--oxsh-report-error";
+
+/// Starts a child process (this shell in [`REPORT_ERROR_FLAG`] mode) that
+/// prints `err` to stderr and exits with its status, so an asynchronous
+/// list whose command cannot be started still has a PID for `$!`
+/// (XCU 2.9.3.1).
+pub fn spawn_error_reporter(err: &ExecError, null_stdin: bool) -> io::Result<Child> {
+    let mut cmd = Command::new(std::env::current_exe()?);
+    cmd.arg(REPORT_ERROR_FLAG)
+        .arg(err.status().to_string())
+        .arg(err.to_string());
+    if null_stdin {
+        cmd.stdin(Stdio::null());
+    }
+    cmd.spawn()
 }
 
 /// Converts a wait status into a shell exit status (128 + signal number).
