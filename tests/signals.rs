@@ -1,13 +1,19 @@
 //! Integration tests for issue #81: signal handling of the interactive shell.
+//!
+//! Instead of fixed sleeps, the tests wait for what the shell writes (the
+//! prompt on stderr, `started` on stdout) and for the shell to block in
+//! `read` (see [`wait_reading`]).
 
 use std::io::{Read, Write};
 use std::os::unix::process::CommandExt;
+use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Output, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 /// Starts `oxsh -i` in its own process group, like a terminal's foreground
-/// job, and waits for the first prompt so its signal handlers are installed.
+/// job, and waits until it is reading its first line, so its signal
+/// handlers are installed.
 fn start_interactive() -> (Child, ChildStdin) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_oxsh"))
         .arg("-i")
@@ -17,14 +23,8 @@ fn start_interactive() -> (Child, ChildStdin) {
         .stderr(Stdio::piped())
         .spawn()
         .expect("failed to run oxsh");
-    let mut prompt = [0u8; 2];
-    child
-        .stderr
-        .as_mut()
-        .expect("stderr")
-        .read_exact(&mut prompt)
-        .expect("read prompt");
-    assert_eq!(&prompt, b"$ ");
+    expect_stderr(&mut child, "$ ");
+    wait_reading(&child, 0);
     let stdin = child.stdin.take().expect("stdin");
     (child, stdin)
 }
@@ -50,19 +50,61 @@ fn s(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
 }
 
+fn read_exactly(r: &mut impl Read, want: &str) {
+    let mut buf = vec![0u8; want.len()];
+    r.read_exact(&mut buf).expect("read output");
+    assert_eq!(s(&buf), want);
+}
+
+fn expect_stdout(child: &mut Child, want: &str) {
+    read_exactly(child.stdout.as_mut().expect("stdout"), want);
+}
+
+fn expect_stderr(child: &mut Child, want: &str) {
+    read_exactly(child.stderr.as_mut().expect("stderr"), want);
+}
+
 /// Waits until the shell has written `started\n` to stdout, so that the
-/// command after it is running when the test sends a signal.
+/// command line containing it is running when the test sends a signal.
 fn wait_started(child: &mut Child) {
-    let mut buf = [0u8; 8];
-    child
-        .stdout
-        .as_mut()
-        .expect("stdout")
-        .read_exact(&mut buf)
-        .expect("read stdout");
-    assert_eq!(&buf, b"started\n");
-    // Give `echo` time to return and the next command time to start.
-    sleep(Duration::from_millis(100));
+    expect_stdout(child, "started\n");
+}
+
+/// Number of bytes the process has read so far (`rchar` in /proc/PID/io).
+fn rchar(child: &Child) -> u64 {
+    let io = std::fs::read_to_string(format!("/proc/{}/io", child.id())).expect("read /proc io");
+    io.lines()
+        .find_map(|l| l.strip_prefix("rchar:"))
+        .and_then(|v| v.trim().parse().ok())
+        .expect("rchar in /proc io")
+}
+
+/// Whether the process is sleeping (`S` in /proc/PID/stat).
+fn sleeping(child: &Child) -> bool {
+    let stat = std::fs::read_to_string(format!("/proc/{}/stat", child.id())).expect("read stat");
+    // The state follows the parenthesised command name.
+    stat.rsplit_once(") ")
+        .is_some_and(|(_, rest)| rest.starts_with('S'))
+}
+
+/// Waits until the shell has read at least `min_rchar` bytes and is blocked
+/// again. Call it after the prompt was seen, when the shell's only blocking
+/// call is the `read` of the command line.
+fn wait_reading(child: &Child, min_rchar: u64) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !(rchar(child) >= min_rchar && sleeping(child)) {
+        assert!(Instant::now() < deadline, "shell did not block in read");
+        sleep(Duration::from_millis(1));
+    }
+}
+
+/// Writes `body` to a script file unique to this test process and `name`,
+/// under Cargo's temporary directory for integration tests.
+fn script(name: &str, body: &str) -> PathBuf {
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("issue-81-{}-{name}.sh", std::process::id()));
+    std::fs::write(&path, body).expect("write script");
+    path
 }
 
 #[test]
@@ -95,6 +137,34 @@ fn issue_81_sigint_abandons_rest_of_list() {
     assert_eq!(o.status.code(), Some(130));
 }
 
+/// Without job control the shell is in the foreground process group and
+/// receives SIGINT itself, so it abandons the line even if the child
+/// catches SIGINT and exits 0. dash -i does the same when it has no
+/// terminal, and with a terminal under `set +m`. (With job control, `set -m`,
+/// dash runs the child in its own process group and decides from the
+/// child's status instead; job control is issue #78.)
+#[test]
+fn issue_81_sigint_abandons_line_even_if_child_traps_it() {
+    // The child waits in `wait`, which a trapped SIGINT interrupts at once;
+    // a SIGINT that comes before `wait` runs the trap before it.
+    let child_script = script(
+        "trap-exit-0",
+        "trap 'kill $!; exit 0' INT\nsleep 3 >/dev/null 2>&1 &\necho started\nwait\n",
+    );
+    let (mut child, mut stdin) = start_interactive();
+    send(
+        &mut stdin,
+        &format!("sh {}; echo next\n", child_script.display()),
+    );
+    wait_started(&mut child);
+    kill_group(&child, libc::SIGINT);
+    send(&mut stdin, "echo after\n");
+    let o = finish(child, stdin);
+    let _ = std::fs::remove_file(&child_script);
+    assert_eq!(s(&o.stdout), "after\n");
+    assert_eq!(o.status.code(), Some(0));
+}
+
 #[test]
 fn issue_81_sigint_breaks_out_of_loop() {
     let (mut child, mut stdin) = start_interactive();
@@ -117,43 +187,48 @@ fn issue_81_sigint_breaks_out_of_loop() {
 
 #[test]
 fn issue_81_non_interactive_list_continues_after_child_sigint() {
-    let script = std::env::temp_dir().join(format!("oxsh-issue-81-{}.sh", std::process::id()));
-    std::fs::write(&script, "kill -INT $$\n").expect("write script");
-    let o = Command::new(env!("CARGO_BIN_EXE_oxsh"))
-        .args(["-c", &format!("sh {}; echo after $?", script.display())])
-        .output()
+    // The child `sh` reads its script from the shell's standard input.
+    let mut child = Command::new(env!("CARGO_BIN_EXE_oxsh"))
+        .args(["-c", "sh; echo after $?"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
         .expect("failed to run oxsh");
-    let _ = std::fs::remove_file(&script);
+    let mut stdin = child.stdin.take().expect("stdin");
+    send(&mut stdin, "kill -INT $$\n");
+    let o = finish(child, stdin);
     assert_eq!(s(&o.stdout), "after 130\n");
     assert_eq!(o.status.code(), Some(0));
 }
 
 #[test]
 fn issue_81_shell_survives_sigint_sigquit_sigterm_at_prompt() {
-    let (child, mut stdin) = start_interactive();
+    let (mut child, mut stdin) = start_interactive();
     for sig in [libc::SIGQUIT, libc::SIGTERM] {
         kill_group(&child, sig);
-        sleep(Duration::from_millis(100));
     }
     send(&mut stdin, "echo one\n");
-    sleep(Duration::from_millis(200));
+    expect_stdout(&mut child, "one\n");
+    expect_stderr(&mut child, "$ ");
+    wait_reading(&child, 0);
     kill_group(&child, libc::SIGINT);
-    sleep(Duration::from_millis(200));
+    // Ctrl-C at the prompt starts a new line and a new prompt.
+    expect_stderr(&mut child, "\n$ ");
     send(&mut stdin, "echo two\n");
     let o = finish(child, stdin);
-    assert_eq!(s(&o.stdout), "one\ntwo\n");
-    // Ctrl-C at the prompt starts a new line and a new prompt.
-    assert_eq!(s(&o.stderr), "$ \n$ $ \n");
+    assert_eq!(s(&o.stdout), "two\n");
+    assert_eq!(s(&o.stderr), "$ \n");
     assert_eq!(o.status.code(), Some(0));
 }
 
 #[test]
 fn issue_81_sigint_at_prompt_discards_partial_line() {
-    let (child, mut stdin) = start_interactive();
+    let (mut child, mut stdin) = start_interactive();
+    let before = rchar(&child);
     send(&mut stdin, "echo partial");
-    sleep(Duration::from_millis(200));
+    wait_reading(&child, before + "echo partial".len() as u64);
     kill_group(&child, libc::SIGINT);
-    sleep(Duration::from_millis(200));
+    expect_stderr(&mut child, "\n$ ");
     send(&mut stdin, "echo whole\n");
     let o = finish(child, stdin);
     assert_eq!(s(&o.stdout), "whole\n");

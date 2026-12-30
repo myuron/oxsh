@@ -77,3 +77,9 @@ pub fn interrupted() -> bool {
 pub fn take_interrupt() -> bool {
     INTERRUPTED.swap(false, Ordering::SeqCst)
 }
+
+/// Sets the SIGINT flag as the handler would, for unit tests.
+#[cfg(test)]
+pub(crate) fn set_interrupted_for_test() {
+    INTERRUPTED.store(true, Ordering::SeqCst);
+}
