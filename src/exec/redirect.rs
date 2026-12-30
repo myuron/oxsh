@@ -9,8 +9,9 @@ use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 
 use super::simple::ExecError;
-use crate::expand::expand_exit_status;
+use crate::expand::expand_parameters;
 use crate::parser::ast::{Redirect, RedirectKind};
+use crate::vars::Variables;
 
 /// Lowest descriptor used to hold opened files until they are moved, so that
 /// they do not collide with common targets (dash uses 10 as well).
@@ -29,7 +30,11 @@ impl Redirections {
     /// Opens every redirection of a command in order.
     ///
     /// `last_status` is the value of `$?` while expanding target words.
-    pub fn open(redirects: &[Redirect], last_status: i32) -> Result<Self, ExecError> {
+    pub fn open(
+        redirects: &[Redirect],
+        last_status: i32,
+        vars: &Variables,
+    ) -> Result<Self, ExecError> {
         let min = redirects
             .iter()
             .filter_map(|r| r.fd)
@@ -40,7 +45,7 @@ impl Redirections {
         for r in redirects {
             let (default_fd, source) = match r.kind {
                 RedirectKind::Input => {
-                    let path = expand_exit_status(&r.target, last_status);
+                    let path = expand_parameters(&r.target, last_status, vars);
                     let source = File::open(&path)
                         .and_then(|file| move_above(OwnedFd::from(file), min))
                         .map_err(|err| ExecError::Open { path, err })?;
@@ -197,8 +202,12 @@ mod tests {
 
     #[test]
     fn issue_16_open_keeps_sources_above_targets() {
-        let r = Redirections::open(&[input(Some(12), "/dev/null"), input(None, "/dev/null")], 0)
-            .unwrap();
+        let r = Redirections::open(
+            &[input(Some(12), "/dev/null"), input(None, "/dev/null")],
+            0,
+            &Variables::new(),
+        )
+        .unwrap();
         let targets: Vec<_> = r.fds.iter().map(|(t, _)| *t).collect();
         assert_eq!(targets, vec![12, 0]);
         assert!(r.fds.iter().all(|(_, s)| s.as_raw_fd() > 12));
@@ -206,7 +215,8 @@ mod tests {
 
     #[test]
     fn issue_16_open_missing_file_is_error() {
-        let err = Redirections::open(&[input(None, "/nonexistent/oxsh")], 0).unwrap_err();
+        let err = Redirections::open(&[input(None, "/nonexistent/oxsh")], 0, &Variables::new())
+            .unwrap_err();
         assert_eq!(err.status(), 2);
         assert_eq!(
             err.to_string(),
@@ -222,7 +232,7 @@ mod tests {
     #[test]
     fn issue_16_apply_restores_closed_target() {
         assert!(!is_open(57));
-        let applied = Redirections::open(&[input(Some(57), "/dev/null")], 0)
+        let applied = Redirections::open(&[input(Some(57), "/dev/null")], 0, &Variables::new())
             .unwrap()
             .apply()
             .unwrap();

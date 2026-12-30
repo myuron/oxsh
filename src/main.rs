@@ -1,6 +1,7 @@
 use std::io::IsTerminal;
 use std::process::ExitCode;
 
+use oxsh::vars::Variables;
 use oxsh::{exec, expand, parser, repl};
 
 fn main() -> ExitCode {
@@ -28,8 +29,9 @@ fn main() -> ExitCode {
         },
         _ => return usage(),
     };
+    let mut vars = Variables::from_env();
     let status = match parser::parse(&script) {
-        Ok(list) => exec::run_list(&list),
+        Ok(list) => exec::run_list(&list, &mut vars),
         Err(e) => {
             eprintln!("oxsh: {e}");
             2
@@ -38,17 +40,25 @@ fn main() -> ExitCode {
     exit(status)
 }
 
-/// Runs the `<status> <options> <script>` operands of
+/// Runs the `<status> <options> <script> [name=value...]` operands of
 /// [`exec::SUBSHELL_OPTION`].
 fn run_subshell(args: &[String]) -> i32 {
-    let [status, options, script] = args else {
+    let [status, options, script, assignments @ ..] = args else {
         eprintln!("oxsh: {}: bad arguments", exec::SUBSHELL_OPTION);
         return 2;
     };
     let last_status = status.parse().unwrap_or(0);
     expand::glob::set_noglob(options.contains('f'));
+    let mut vars = Variables::from_env();
+    for assignment in assignments {
+        let Some((name, value)) = assignment.split_once('=') else {
+            eprintln!("oxsh: {}: bad arguments", exec::SUBSHELL_OPTION);
+            return 2;
+        };
+        vars.set(name, value.to_string());
+    }
     match parser::parse(script) {
-        Ok(list) => exec::run_list_from(&list, last_status),
+        Ok(list) => exec::run_list_from(&list, last_status, &mut vars),
         Err(e) => {
             eprintln!("oxsh: {e}");
             2
