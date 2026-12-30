@@ -11,9 +11,10 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 
 use super::redirect::Redirections;
 use crate::builtins;
-use crate::expand::expand_exit_status;
+use crate::expand::expand_parameters;
 use crate::expand::glob::{expand_pathname, set_noglob};
 use crate::parser::ast::SimpleCommand;
+use crate::vars::Variables;
 
 /// Search path used when `PATH` is unset.
 const DEFAULT_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
@@ -85,15 +86,27 @@ impl StdIo {
 
 /// Executes a simple command and returns its exit status.
 ///
-/// `last_status` is the value of `$?` while expanding the words.
-pub fn execute_simple(cmd: &SimpleCommand, last_status: i32) -> Result<i32, ExecError> {
+/// `last_status` is the value of `$?` while expanding the words. Without a
+/// command word the assignments are applied to `vars` (XCU 2.9.1).
+pub fn execute_simple(
+    cmd: &SimpleCommand,
+    last_status: i32,
+    vars: &mut Variables,
+) -> Result<i32, ExecError> {
+    if cmd.words.is_empty() && cmd.redirects.is_empty() {
+        for assignment in &cmd.assignments {
+            let value = expand_parameters(&assignment.value, last_status, vars);
+            vars.set(&assignment.name, value);
+        }
+        return Ok(0);
+    }
     if let Some(status) = set_option_stub(cmd)? {
         return Ok(status);
     }
-    if let Some(status) = run_builtin(cmd, last_status)? {
+    if let Some(status) = run_builtin(cmd, last_status, vars)? {
         return Ok(status);
     }
-    match spawn_simple(cmd, last_status, &StdIo::default())? {
+    match spawn_simple(cmd, last_status, vars, &StdIo::default())? {
         Some(child) => wait_child(child),
         None => Ok(0),
     }
@@ -120,7 +133,11 @@ fn set_option_stub(cmd: &SimpleCommand) -> Result<Option<i32>, ExecError> {
 
 /// Runs `cmd` as a built-in (in the shell process) if its name is one.
 /// Returns `None` if it is not a built-in.
-fn run_builtin(cmd: &SimpleCommand, last_status: i32) -> Result<Option<i32>, ExecError> {
+fn run_builtin(
+    cmd: &SimpleCommand,
+    last_status: i32,
+    vars: &Variables,
+) -> Result<Option<i32>, ExecError> {
     let Some(builtin) = cmd.words.first().and_then(|name| builtins::find(name)) else {
         return Ok(None);
     };
@@ -132,7 +149,7 @@ fn run_builtin(cmd: &SimpleCommand, last_status: i32) -> Result<Option<i32>, Exe
     }
     let args: Vec<String> = cmd.words[1..]
         .iter()
-        .flat_map(|w| expand_pathname(&expand_exit_status(w, last_status)))
+        .flat_map(|w| expand_pathname(&expand_parameters(w, last_status, vars)))
         .map(|w| builtins::remove_quotes(&w))
         .collect();
     Ok(Some(builtin(&args)))
@@ -147,24 +164,23 @@ pub fn wait_child(mut child: Child) -> Result<i32, ExecError> {
 }
 
 /// Starts a simple command with the given standard input/output without
-/// waiting for it. Returns `None` when there is no command word.
+/// waiting for it. Returns `None` when there is no command word; its
+/// assignments then have no lasting effect.
 pub fn spawn_simple(
     cmd: &SimpleCommand,
     last_status: i32,
+    vars: &Variables,
     stdio: &StdIo,
 ) -> Result<Option<Child>, ExecError> {
-    if !cmd.assignments.is_empty() {
-        return Err(ExecError::Unsupported("variable assignments"));
-    }
     let words: Vec<String> = cmd
         .words
         .iter()
-        .flat_map(|w| expand_pathname(&expand_exit_status(w, last_status)))
+        .flat_map(|w| expand_pathname(&expand_parameters(w, last_status, vars)))
         .collect();
     // XCU 2.9.1: redirections are performed after the words are expanded.
     // XCU 2.9.2: they also take precedence over the pipeline's connections,
     // so a pipe end is not given for a descriptor the command redirects.
-    let redirections = Redirections::open(&cmd.redirects, last_status)?;
+    let redirections = Redirections::open(&cmd.redirects, last_status, vars)?;
     let stdio = StdIo {
         stdin: unless_redirected(&stdio.stdin, 0, &redirections)?,
         stdout: unless_redirected(&stdio.stdout, 1, &redirections)?,
@@ -175,17 +191,36 @@ pub fn spawn_simple(
     let Some((name, args)) = words.split_first() else {
         return Ok(None);
     };
+    // XCU 2.9.1: assignments are expanded after the words, in order, and
+    // exported to the command only.
+    let env = command_environment(cmd, last_status, vars);
+    // XCU 2.9.1 (XRAT C.2.9.1: `PATH="/fred/bin:$PATH" ls`): the search
+    // uses a prefix assignment to PATH, otherwise the shell variable.
+    let path = if cmd.assignments.iter().any(|a| a.name == "PATH") {
+        env.iter()
+            .find(|(k, _)| k == "PATH")
+            .map(|(_, v)| v.as_str())
+    } else {
+        vars.get("PATH")
+    }
+    .map_or_else(|| OsString::from(DEFAULT_PATH), OsString::from);
+    let cmd = Spawn {
+        name,
+        args,
+        env: &env,
+        stdio,
+    };
     if name.contains('/') {
-        return spawn(name, OsStr::new(name), args, stdio)
+        return cmd
+            .spawn(OsStr::new(name))
             .map(Some)
             .map_err(|err| exec_error(name, err, 126));
     }
-    let path = std::env::var_os("PATH").unwrap_or_else(|| OsString::from(DEFAULT_PATH));
     // Like dash, a candidate that exists but cannot be executed does not
     // stop the search; if nothing runs the status is still 127.
     let mut last_err = None;
     for candidate in search_candidates(&path, name) {
-        match spawn(name, candidate.as_os_str(), args, stdio) {
+        match cmd.spawn(candidate.as_os_str()) {
             Ok(child) => return Ok(Some(child)),
             Err(err) if is_missing(&err) => {}
             Err(err) => last_err = Some(err),
@@ -195,6 +230,26 @@ pub fn spawn_simple(
         Some(err) => Err(exec_error(name, err, 127)),
         None => Err(ExecError::NotFound(name.clone())),
     }
+}
+
+/// The environment for `cmd`: the exported variables plus its prefix
+/// assignments. Each assignment sees the ones before it.
+fn command_environment(
+    cmd: &SimpleCommand,
+    last_status: i32,
+    vars: &Variables,
+) -> Vec<(String, String)> {
+    if cmd.assignments.is_empty() {
+        return vars.environment(&[]);
+    }
+    let mut scratch = vars.clone();
+    let mut overrides = Vec::with_capacity(cmd.assignments.len());
+    for assignment in &cmd.assignments {
+        let value = expand_parameters(&assignment.value, last_status, &scratch);
+        scratch.set(&assignment.name, value.clone());
+        overrides.push((assignment.name.clone(), value));
+    }
+    vars.environment(&overrides)
 }
 
 /// A copy of the pipe end `fd` for descriptor `target`, or `None` when the
@@ -231,26 +286,44 @@ fn search_candidates<'a>(path: &'a OsStr, name: &'a str) -> impl Iterator<Item =
 /// `ENOEXEC` ("Exec format error"); 8 on Linux, the BSDs and macOS.
 const ENOEXEC: i32 = 8;
 
-fn spawn(name: &str, program: &OsStr, args: &[String], stdio: &StdIo) -> io::Result<Child> {
-    let mut command = Command::new(program);
-    command.arg0(name).args(args);
-    stdio.apply(&mut command)?;
-    match command.spawn() {
-        Ok(child) => Ok(child),
-        // XCU 2.9.1.1: a file that execve rejects with ENOEXEC is run as a
-        // shell script, as if by a new shell invoked with the file as its
-        // operand.
-        Err(err) if err.raw_os_error() == Some(ENOEXEC) => run_as_script(program, args, stdio),
-        Err(err) => Err(err),
-    }
+/// Everything needed to start one command apart from the program path.
+struct Spawn<'a> {
+    name: &'a str,
+    args: &'a [String],
+    env: &'a [(String, String)],
+    stdio: &'a StdIo,
 }
 
-/// Runs `program` as a script by invoking this shell as `<self> program args...`.
-fn run_as_script(program: &OsStr, args: &[String], stdio: &StdIo) -> io::Result<Child> {
-    let mut command = Command::new(std::env::current_exe()?);
-    command.arg(program).args(args);
-    stdio.apply(&mut command)?;
-    command.spawn()
+impl Spawn<'_> {
+    fn spawn(&self, program: &OsStr) -> io::Result<Child> {
+        let mut command = Command::new(program);
+        command.arg0(self.name).args(self.args);
+        self.configure(&mut command)?;
+        match command.spawn() {
+            Ok(child) => Ok(child),
+            // XCU 2.9.1.1: a file that execve rejects with ENOEXEC is run as
+            // a shell script, as if by a new shell invoked with the file as
+            // its operand.
+            Err(err) if err.raw_os_error() == Some(ENOEXEC) => self.run_as_script(program),
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Runs `program` as a script by invoking this shell as
+    /// `<self> program args...`.
+    fn run_as_script(&self, program: &OsStr) -> io::Result<Child> {
+        let mut command = Command::new(std::env::current_exe()?);
+        command.arg(program).args(self.args);
+        self.configure(&mut command)?;
+        command.spawn()
+    }
+
+    fn configure(&self, command: &mut Command) -> io::Result<()> {
+        command
+            .env_clear()
+            .envs(self.env.iter().map(|(k, v)| (k, v)));
+        self.stdio.apply(command)
+    }
 }
 
 /// Converts a wait status into a shell exit status (128 + signal number).
