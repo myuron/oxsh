@@ -7,6 +7,7 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::AsFd;
 
+use crate::vars::Variables;
 use crate::{exec, parser};
 
 /// The default primary prompt (PS1) until shell variables are available.
@@ -26,6 +27,7 @@ pub fn run(interactive: bool) -> i32 {
         }
     };
     let mut status = 0;
+    let mut vars = Variables::from_env();
     loop {
         if interactive {
             prompt(PROMPT);
@@ -42,7 +44,7 @@ pub fn run(interactive: bool) -> i32 {
             continue;
         }
         match parser::parse(&line) {
-            Ok(list) => status = exec::run_list(&list),
+            Ok(list) => status = exec::run_list(&list, &mut vars),
             Err(e) => {
                 eprintln!("oxsh: {e}");
                 status = 2;

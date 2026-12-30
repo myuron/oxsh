@@ -1,8 +1,9 @@
 //! Word expansion (XCU 2.6).
 //!
-//! Only the special parameter `?` and command substitution are expanded so
-//! far; full parameter expansion arrives with #26, field splitting with #33
-//! and quote removal with #35. Pathname expansion (#34) is in [`glob`].
+//! Only `$?`, the unbraced form `$name` and command substitution are
+//! expanded so far; the rest of parameter expansion arrives with #26, field
+//! splitting with #33 and quote removal with #35. Pathname expansion (#34)
+//! is in [`glob`].
 
 pub mod glob;
 pub mod pattern;
@@ -12,20 +13,28 @@ mod command_subst;
 use std::os::fd::BorrowedFd;
 
 use crate::lexer::{scan_backquote, scan_dollar_paren};
+use crate::vars::Variables;
 
-/// Expands each unquoted or double-quoted `$?` (XCU 2.5.2), `$(...)` and
-/// `` `...` `` (XCU 2.6.3) in `word`; `status` is the value of `$?`, also in
-/// the substitution's subshell. Text inside single quotes and
-/// backslash-escaped characters are left untouched. `$((` is left for
-/// arithmetic expansion (#32).
-pub fn expand_word(word: &str, status: i32) -> String {
-    expand_word_with_stdin(word, status, None)
+/// Replaces each unquoted or double-quoted `$?` in `word` with `status`
+/// (XCU 2.5.2), each `$name` with the value of the variable `name`, or
+/// nothing when it is unset (XCU 2.6.2), and each `$(...)` and `` `...` ``
+/// with the output of the command run in a subshell that sees `status` and
+/// `vars` (XCU 2.6.3). Text inside single quotes and backslash-escaped
+/// characters are left untouched. `$((` is left for arithmetic expansion
+/// (#32).
+pub fn expand_parameters(word: &str, status: i32, vars: &Variables) -> String {
+    expand_word_with_stdin(word, status, vars, None)
 }
 
-/// Like [`expand_word`], but command substitutions read `stdin` instead of
-/// the shell's standard input. Used for pipeline stages, whose words are
-/// expanded once the stage's input pipe exists (XCU 2.9.2).
-pub fn expand_word_with_stdin(word: &str, status: i32, stdin: Option<BorrowedFd<'_>>) -> String {
+/// Like [`expand_parameters`], but command substitutions read `stdin`
+/// instead of the shell's standard input. Used for pipeline stages, whose
+/// words are expanded once the stage's input pipe exists (XCU 2.9.2).
+pub fn expand_word_with_stdin(
+    word: &str,
+    status: i32,
+    vars: &Variables,
+    stdin: Option<BorrowedFd<'_>>,
+) -> String {
     let mut out = String::with_capacity(word.len());
     let mut in_single = false;
     let mut in_double = false;
@@ -48,7 +57,8 @@ pub fn expand_word_with_stdin(word: &str, status: i32, stdin: Option<BorrowedFd<
             }
             '$' if !in_single && rest[1..].starts_with('(') && !rest[2..].starts_with('(') => {
                 if let Some(len) = scan_dollar_paren(rest) {
-                    out.push_str(&command_subst::substitute(&rest[2..len - 1], status, stdin));
+                    let script = &rest[2..len - 1];
+                    out.push_str(&command_subst::substitute(script, status, vars, stdin));
                     i += len;
                     continue;
                 }
@@ -56,10 +66,18 @@ pub fn expand_word_with_stdin(word: &str, status: i32, stdin: Option<BorrowedFd<
             '`' if !in_single => {
                 if let Some(len) = scan_backquote(rest) {
                     let script = command_subst::unescape_backquoted(&rest[1..len - 1]);
-                    out.push_str(&command_subst::substitute(&script, status, stdin));
+                    out.push_str(&command_subst::substitute(&script, status, vars, stdin));
                     i += len;
                     continue;
                 }
+            }
+            '$' if !in_single && rest[1..].chars().next().is_some_and(is_name_start) => {
+                let len = 1 + rest[1..]
+                    .find(|n: char| !is_name_char(n))
+                    .unwrap_or(rest.len() - 1);
+                out.push_str(vars.get(&rest[1..len]).unwrap_or(""));
+                i += len;
+                continue;
             }
             _ => {}
         }
@@ -69,30 +87,54 @@ pub fn expand_word_with_stdin(word: &str, status: i32, stdin: Option<BorrowedFd<
     out
 }
 
+fn is_name_start(c: char) -> bool {
+    c == '_' || c.is_ascii_alphabetic()
+}
+
+fn is_name_char(c: char) -> bool {
+    c == '_' || c.is_ascii_alphanumeric()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn expand_exit_status(word: &str, status: i32) -> String {
+        expand_parameters(word, status, &Variables::new())
+    }
+
     #[test]
     fn issue_10_expands_dollar_question() {
-        assert_eq!(expand_word("$?", 1), "1");
-        assert_eq!(expand_word("a$?$?b", 127), "a127127b");
-        assert_eq!(expand_word("\"$?\"", 3), "\"3\"");
+        assert_eq!(expand_exit_status("$?", 1), "1");
+        assert_eq!(expand_exit_status("a$?$?b", 127), "a127127b");
+        assert_eq!(expand_exit_status("\"$?\"", 3), "\"3\"");
     }
 
     #[test]
     fn issue_10_leaves_quoted_and_escaped_alone() {
-        assert_eq!(expand_word("'$?'", 1), "'$?'");
-        assert_eq!(expand_word("\\$?", 1), "\\$?");
-        assert_eq!(expand_word("$x", 1), "$x");
-        assert_eq!(expand_word("\"'\"$?", 2), "\"'\"2");
+        assert_eq!(expand_exit_status("'$?'", 1), "'$?'");
+        assert_eq!(expand_exit_status("\\$?", 1), "\\$?");
+        assert_eq!(expand_exit_status("\"'\"$?", 2), "\"'\"2");
     }
 
     #[test]
     fn issue_31_leaves_quoted_and_arithmetic_alone() {
-        assert_eq!(expand_word("'$(echo hi)'", 0), "'$(echo hi)'");
-        assert_eq!(expand_word("'`echo hi`'", 0), "'`echo hi`'");
-        assert_eq!(expand_word("\\$(x", 0), "\\$(x");
-        assert_eq!(expand_word("$((1))", 0), "$((1))");
+        assert_eq!(expand_exit_status("'$(echo hi)'", 0), "'$(echo hi)'");
+        assert_eq!(expand_exit_status("'`echo hi`'", 0), "'`echo hi`'");
+        assert_eq!(expand_exit_status("\\$(x", 0), "\\$(x");
+        assert_eq!(expand_exit_status("$((1))", 0), "$((1))");
+    }
+
+    #[test]
+    fn issue_22_expands_variables() {
+        let mut vars = Variables::new();
+        vars.set("A", "1".into());
+        vars.set("A_b2", "x".into());
+        assert_eq!(expand_parameters("$A", 0, &vars), "1");
+        assert_eq!(expand_parameters("[$A]\"$A\"", 0, &vars), "[1]\"1\"");
+        assert_eq!(expand_parameters("$A_b2-$A", 0, &vars), "x-1");
+        assert_eq!(expand_parameters("$unset.", 0, &vars), ".");
+        assert_eq!(expand_parameters("'$A'\\$A$", 0, &vars), "'$A'\\$A$");
+        assert_eq!(expand_parameters("$1$", 0, &vars), "$1$");
     }
 }

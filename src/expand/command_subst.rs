@@ -4,15 +4,22 @@
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, BorrowedFd};
 
+use crate::vars::Variables;
 use crate::{exec, parser};
 
 /// Runs `script` in a subshell environment whose `$?` is `last_status` and
+/// whose variables are a copy of `vars` (XCU 2.12), and
 /// returns its standard output with trailing newlines removed. `stdin`, when
 /// given, becomes the subshell's standard input (the pipe feeding the
 /// pipeline stage being expanded); otherwise the shell's is inherited. Errors are
 /// reported on stderr and yield an empty result.
-pub fn substitute(script: &str, last_status: i32, stdin: Option<BorrowedFd<'_>>) -> String {
-    match capture(script, last_status, stdin) {
+pub fn substitute(
+    script: &str,
+    last_status: i32,
+    vars: &Variables,
+    stdin: Option<BorrowedFd<'_>>,
+) -> String {
+    match capture(script, last_status, vars, stdin) {
         Ok(mut out) => {
             while out.last() == Some(&b'\n') {
                 out.pop();
@@ -43,7 +50,12 @@ pub fn unescape_backquoted(inner: &str) -> String {
     out
 }
 
-fn capture(script: &str, last_status: i32, stdin: Option<BorrowedFd<'_>>) -> io::Result<Vec<u8>> {
+fn capture(
+    script: &str,
+    last_status: i32,
+    vars: &Variables,
+    stdin: Option<BorrowedFd<'_>>,
+) -> io::Result<Vec<u8>> {
     let (mut reader, writer) = io::pipe()?;
     // Anything still buffered would otherwise be written twice.
     io::stdout().flush()?;
@@ -62,7 +74,11 @@ fn capture(script: &str, last_status: i32, stdin: Option<BorrowedFd<'_>>) -> io:
             ok &= unsafe { libc::dup2(fd.as_raw_fd(), libc::STDIN_FILENO) } >= 0;
         }
         drop(writer);
-        let status = if ok { run(script, last_status) } else { 1 };
+        let status = if ok {
+            run(script, last_status, vars)
+        } else {
+            1
+        };
         let _ = io::stdout().flush();
         // SAFETY: terminates the forked child without running the parent's
         // exit handlers.
@@ -75,9 +91,9 @@ fn capture(script: &str, last_status: i32, stdin: Option<BorrowedFd<'_>>) -> io:
     read.map(|_| out)
 }
 
-fn run(script: &str, last_status: i32) -> i32 {
+fn run(script: &str, last_status: i32, vars: &Variables) -> i32 {
     match parser::parse(script) {
-        Ok(list) => exec::run_list_with_status(&list, last_status),
+        Ok(list) => exec::run_list_from(&list, last_status, &mut vars.clone()),
         Err(e) => {
             eprintln!("oxsh: {e}");
             2

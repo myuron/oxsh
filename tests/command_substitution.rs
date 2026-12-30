@@ -79,3 +79,18 @@ fn issue_31_substitution_in_pipeline_reads_pipe() {
     assert_eq!(String::from_utf8_lossy(&o.stderr), "");
     assert_eq!(o.status.code(), Some(0));
 }
+
+#[test]
+fn issue_31_substitution_sees_shell_variables() {
+    let o = oxsh("A=1; echo $(echo $A) `echo $A`");
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "1 1\n");
+    assert_eq!(String::from_utf8_lossy(&o.stderr), "");
+    assert_eq!(o.status.code(), Some(0));
+}
+
+#[test]
+fn issue_31_substitution_assignment_does_not_leak() {
+    let o = oxsh("A=1; echo $(A=2; echo $A) $A");
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "2 1\n");
+    assert_eq!(o.status.code(), Some(0));
+}
