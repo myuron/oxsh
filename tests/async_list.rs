@@ -130,3 +130,24 @@ fn issue_15_async_not_found_updates_bang() {
     assert!(lines[1].parse::<u32>().is_ok(), "$! = {:?}", lines[1]);
     assert_ne!(lines[0], lines[1]);
 }
+
+#[test]
+fn issue_15_bang_visible_in_subshell() {
+    let out = oxsh("sleep 0 & echo $!; (echo $!); (echo $!) | cat");
+    let text = stdout(&out);
+    let pids: Vec<&str> = text.lines().collect();
+    assert_eq!(pids.len(), 3, "{text:?}");
+    assert!(!pids[0].is_empty());
+    assert_eq!(pids[1], pids[0]);
+    assert_eq!(pids[2], pids[0]);
+    assert!(out.stderr.is_empty());
+    assert_eq!(out.status.code(), Some(0));
+}
+
+#[test]
+fn issue_15_background_set_does_not_change_shell_options() {
+    let out = oxsh("set -f & echo $?; echo /e*");
+    assert_eq!(stdout(&out), "0\n/etc\n");
+    assert!(out.stderr.is_empty());
+    assert_eq!(out.status.code(), Some(0));
+}

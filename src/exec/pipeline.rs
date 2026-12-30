@@ -83,7 +83,7 @@ fn spawn_member(
     }
 }
 
-/// Starts `<self> --oxsh-subshell <$?> <options> <source>` to run a compound command.
+/// Starts `<self> --oxsh-subshell <$?> <$!> <options> <source>` to run a compound command.
 fn spawn_compound(
     cmd: &CompoundCommand,
     redirects: &[Redirect],
@@ -98,7 +98,7 @@ fn spawn_compound(
     spawn_shell(&source, last_status, vars, stdio)
 }
 
-/// Starts `<self> --oxsh-subshell <$?> <options> <source>`: a child copy of the shell
+/// Starts `<self> --oxsh-subshell <$?> <$!> <options> <source>`: a child copy of the shell
 /// that runs `source` in a subshell environment (XCU 2.12).
 pub(super) fn spawn_shell(
     source: &str,
@@ -116,6 +116,11 @@ pub(super) fn spawn_shell(
         command
             .arg(SUBSHELL_OPTION)
             .arg(last_status.to_string())
+            .arg(
+                vars.last_bg_pid()
+                    .map(|pid| pid.to_string())
+                    .unwrap_or_default(),
+            )
             .arg(options)
             .arg(source)
             // Exported variables travel in the environment and unexported

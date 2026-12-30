@@ -33,26 +33,40 @@ fn main() -> ExitCode {
         _ => return usage(),
     };
     let mut vars = Variables::from_env();
-    let status = match parser::parse(&script) {
-        Ok(list) => exec::run_list(&list, &mut vars),
-        Err(e) => {
-            eprintln!("oxsh: {e}");
-            2
-        }
-    };
-    exit(status)
+    exit(run_script(&script, 0, &mut vars))
 }
 
-/// Runs the `<status> <options> <script> [name=value...]` operands of
+/// Parses and runs one complete command at a time, so that an alias
+/// defined by one command applies to the commands after it (XCU 2.3.1).
+/// The first command sees `last_status` as `$?`.
+fn run_script(script: &str, last_status: i32, vars: &mut Variables) -> i32 {
+    let mut parser = parser::Parser::new(script);
+    let mut status = last_status;
+    loop {
+        match parser.parse_complete_command() {
+            Ok(Some(list)) => status = exec::run_list_from(&list, status, vars),
+            Ok(None) => return status,
+            Err(e) => {
+                eprintln!("oxsh: {e}");
+                return 2;
+            }
+        }
+    }
+}
+
+/// Runs the `<status> <bg_pid> <options> <script> [name=value...]` operands of
 /// [`exec::SUBSHELL_OPTION`].
 fn run_subshell(args: &[String]) -> i32 {
-    let [status, options, script, assignments @ ..] = args else {
+    let [status, bg_pid, options, script, assignments @ ..] = args else {
         eprintln!("oxsh: {}: bad arguments", exec::SUBSHELL_OPTION);
         return 2;
     };
     let last_status = status.parse().unwrap_or(0);
     expand::glob::set_noglob(options.contains('f'));
     let mut vars = Variables::from_env();
+    if let Ok(pid) = bg_pid.parse() {
+        vars.set_last_bg_pid(pid);
+    }
     for assignment in assignments {
         let Some((name, value)) = assignment.split_once('=') else {
             eprintln!("oxsh: {}: bad arguments", exec::SUBSHELL_OPTION);
@@ -60,13 +74,7 @@ fn run_subshell(args: &[String]) -> i32 {
         };
         vars.set(name, value.to_string());
     }
-    match parser::parse(script) {
-        Ok(list) => exec::run_list_from(&list, last_status, &mut vars),
-        Err(e) => {
-            eprintln!("oxsh: {e}");
-            2
-        }
-    }
+    run_script(script, last_status, &mut vars)
 }
 
 fn exit(status: i32) -> ExitCode {

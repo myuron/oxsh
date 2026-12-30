@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
 
 use super::redirect::Redirections;
+use crate::builtins;
 use crate::expand::expand_parameters;
 use crate::expand::glob::{expand_pathname, set_noglob};
 use crate::parser::ast::SimpleCommand;
@@ -104,7 +105,10 @@ pub fn execute_simple(
                 }
                 return Ok(Outcome::Exited(0));
             }
-            if let Some(status) = set_option_stub(cmd)? {
+            if let Some(status) = set_option_stub(cmd, true)? {
+                return Ok(Outcome::Exited(status));
+            }
+            if let Some(status) = run_builtin(cmd, last_status, vars)? {
                 return Ok(Outcome::Exited(status));
             }
             match spawn_simple(cmd, last_status, vars, &StdIo::default())? {
@@ -113,6 +117,11 @@ pub fn execute_simple(
             }
         }
         Mode::Background { null_stdin } => {
+            // `set` runs in a subshell environment (XCU 2.9.3.1), so the
+            // option change does not reach the shell.
+            if let Some(status) = set_option_stub(cmd, false)? {
+                return Ok(Outcome::Exited(status));
+            }
             let stdio = StdIo {
                 stdin: if null_stdin {
                     Some(dev_null().map_err(|err| exec_error("/dev/null", err, 2))?)
@@ -157,8 +166,9 @@ impl StdIo {
 
 /// Minimal stand-in for the `set` special built-in (#53) that only toggles
 /// `noglob` with `set -f` / `set +f`, so that pathname expansion (#34) can
-/// be switched off. Returns `None` if `cmd` is not a `set` command.
-fn set_option_stub(cmd: &SimpleCommand) -> Result<Option<i32>, ExecError> {
+/// be switched off. Returns `None` if `cmd` is not a `set` command. The
+/// option is changed only if `apply` is true.
+fn set_option_stub(cmd: &SimpleCommand, apply: bool) -> Result<Option<i32>, ExecError> {
     let Some((name, args)) = cmd.words.split_first() else {
         return Ok(None);
     };
@@ -168,10 +178,36 @@ fn set_option_stub(cmd: &SimpleCommand) -> Result<Option<i32>, ExecError> {
     if args.is_empty() || args.iter().any(|a| a != "-f" && a != "+f") {
         return Err(ExecError::Unsupported("set"));
     }
-    for arg in args {
-        set_noglob(arg == "-f");
+    if apply {
+        for arg in args {
+            set_noglob(arg == "-f");
+        }
     }
     Ok(Some(0))
+}
+
+/// Runs `cmd` as a built-in (in the shell process) if its name is one.
+/// Returns `None` if it is not a built-in.
+fn run_builtin(
+    cmd: &SimpleCommand,
+    last_status: i32,
+    vars: &Variables,
+) -> Result<Option<i32>, ExecError> {
+    let Some(builtin) = cmd.words.first().and_then(|name| builtins::find(name)) else {
+        return Ok(None);
+    };
+    if !cmd.assignments.is_empty() {
+        return Err(ExecError::Unsupported("variable assignments"));
+    }
+    if !cmd.redirects.is_empty() {
+        return Err(ExecError::Unsupported("redirections"));
+    }
+    let args: Vec<String> = cmd.words[1..]
+        .iter()
+        .flat_map(|w| expand_pathname(&expand_parameters(w, last_status, vars)))
+        .map(|w| builtins::remove_quotes(&w))
+        .collect();
+    Ok(Some(builtin(&args)))
 }
 
 /// Waits for `child` and returns its exit status.

@@ -28,8 +28,9 @@ pub fn run_list(list: &List, vars: &mut Variables) -> i32 {
 }
 
 /// Internal option that makes the shell run
-/// `<status> <options> <script> [name=value...]` as a subshell whose first
-/// command sees `<status>` as `$?`, whose `set` options are the letters in
+/// `<status> <bg_pid> <options> <script> [name=value...]` as a subshell whose first
+/// command sees `<status>` as `$?` and `<bg_pid>` (empty if unset) as `$!`,
+/// whose `set` options are the letters in
 /// `<options>` (only `f`), and which also has the unexported variables
 /// given as `name=value` operands (XCU 2.12). Used to run compound commands
 /// in a child copy of the shell.
