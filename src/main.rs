@@ -30,14 +30,25 @@ fn main() -> ExitCode {
         _ => return usage(),
     };
     let mut vars = Variables::from_env();
-    let status = match parser::parse(&script) {
-        Ok(list) => exec::run_list(&list, &mut vars),
-        Err(e) => {
-            eprintln!("oxsh: {e}");
-            2
+    exit(run_script(&script, 0, &mut vars))
+}
+
+/// Parses and runs one complete command at a time, so that an alias
+/// defined by one command applies to the commands after it (XCU 2.3.1).
+/// The first command sees `last_status` as `$?`.
+fn run_script(script: &str, last_status: i32, vars: &mut Variables) -> i32 {
+    let mut parser = parser::Parser::new(script);
+    let mut status = last_status;
+    loop {
+        match parser.parse_complete_command() {
+            Ok(Some(list)) => status = exec::run_list_from(&list, status, vars),
+            Ok(None) => return status,
+            Err(e) => {
+                eprintln!("oxsh: {e}");
+                return 2;
+            }
         }
-    };
-    exit(status)
+    }
 }
 
 /// Runs the `<status> <options> <script> [name=value...]` operands of
@@ -57,13 +68,7 @@ fn run_subshell(args: &[String]) -> i32 {
         };
         vars.set(name, value.to_string());
     }
-    match parser::parse(script) {
-        Ok(list) => exec::run_list_from(&list, last_status, &mut vars),
-        Err(e) => {
-            eprintln!("oxsh: {e}");
-            2
-        }
-    }
+    run_script(script, last_status, &mut vars)
 }
 
 fn exit(status: i32) -> ExitCode {
