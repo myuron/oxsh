@@ -9,6 +9,7 @@ use super::pipeline::spawn_shell;
 use super::simple::{StdIo, wait_child};
 use super::source::list_source;
 use super::{not_supported, run_list_from};
+use crate::signal;
 
 /// Runs a compound command and returns its exit status.
 pub fn run_compound(
@@ -112,6 +113,10 @@ fn run_loop(
     let mut status = last_status;
     let mut body_status = 0;
     loop {
+        // Ctrl-C in an interactive shell ends the loop (see `crate::signal`).
+        if signal::interrupted() {
+            return signal::INTERRUPT_STATUS;
+        }
         status = run_list_from(cond, status, vars);
         if (status == 0) != run_while_zero {
             return body_status;
