@@ -35,6 +35,18 @@ pub fn expand_word_with_stdin(
     vars: &Variables,
     stdin: Option<BorrowedFd<'_>>,
 ) -> String {
+    expand_word_status(word, status, vars, stdin).0
+}
+
+/// Like [`expand_word_with_stdin`], but also returns the exit status of the
+/// last command substitution performed, if any (XCU 2.9.1).
+pub fn expand_word_status(
+    word: &str,
+    status: i32,
+    vars: &Variables,
+    stdin: Option<BorrowedFd<'_>>,
+) -> (String, Option<i32>) {
+    let mut subst_status = None;
     let mut out = String::with_capacity(word.len());
     let mut in_single = false;
     let mut in_double = false;
@@ -58,7 +70,9 @@ pub fn expand_word_with_stdin(
             '$' if !in_single && rest[1..].starts_with('(') && !rest[2..].starts_with('(') => {
                 if let Some(len) = scan_dollar_paren(rest) {
                     let script = &rest[2..len - 1];
-                    out.push_str(&command_subst::substitute(script, status, vars, stdin));
+                    let (text, s) = command_subst::substitute(script, status, vars, stdin);
+                    out.push_str(&text);
+                    subst_status = Some(s);
                     i += len;
                     continue;
                 }
@@ -66,7 +80,9 @@ pub fn expand_word_with_stdin(
             '`' if !in_single => {
                 if let Some(len) = scan_backquote(rest) {
                     let script = command_subst::unescape_backquoted(&rest[1..len - 1]);
-                    out.push_str(&command_subst::substitute(&script, status, vars, stdin));
+                    let (text, s) = command_subst::substitute(&script, status, vars, stdin);
+                    out.push_str(&text);
+                    subst_status = Some(s);
                     i += len;
                     continue;
                 }
@@ -84,7 +100,7 @@ pub fn expand_word_with_stdin(
         out.push(c);
         i += c.len_utf8();
     }
-    out
+    (out, subst_status)
 }
 
 fn is_name_start(c: char) -> bool {

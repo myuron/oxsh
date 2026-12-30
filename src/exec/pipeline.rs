@@ -12,7 +12,7 @@ use std::os::fd::OwnedFd;
 use std::process::Child;
 
 use super::SUBSHELL_OPTION;
-use super::simple::{ExecError, StdIo, describe, spawn_simple, wait_child};
+use super::simple::{ExecError, Spawned, StdIo, describe, spawn_simple, wait_child};
 use super::source::compound_source;
 use crate::expand::glob::noglob;
 use crate::parser::ast::{Command, CompoundCommand, Redirect};
@@ -53,8 +53,8 @@ pub fn run_pipeline(commands: &[Command], last_status: i32, vars: &Variables) ->
             stdout,
         };
         let member = match spawn_member(cmd, last_status, vars, &stdio) {
-            Ok(Some(child)) => Member::Running(child),
-            Ok(None) => Member::Done(0),
+            Ok(Spawned::Child(child)) => Member::Running(child),
+            Ok(Spawned::Done(status)) => Member::Done(status),
             Err(e) => {
                 eprintln!("oxsh: {e}");
                 Member::Done(e.status())
@@ -73,11 +73,11 @@ fn spawn_member(
     last_status: i32,
     vars: &Variables,
     stdio: &StdIo,
-) -> Result<Option<Child>, ExecError> {
+) -> Result<Spawned, ExecError> {
     match cmd {
         Command::Simple(simple) => spawn_simple(simple, last_status, vars, stdio),
         Command::Compound(compound, redirects) => {
-            spawn_compound(compound, redirects, last_status, vars, stdio).map(Some)
+            spawn_compound(compound, redirects, last_status, vars, stdio).map(Spawned::Child)
         }
         Command::FunctionDef(_) => Err(ExecError::Unsupported("function definitions")),
     }

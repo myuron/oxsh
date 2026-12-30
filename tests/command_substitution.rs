@@ -94,3 +94,24 @@ fn issue_31_substitution_assignment_does_not_leak() {
     assert_eq!(String::from_utf8_lossy(&o.stdout), "2 1\n");
     assert_eq!(o.status.code(), Some(0));
 }
+
+#[test]
+fn issue_31_assignment_takes_substitution_status() {
+    // XCU 2.9.1: without a command name, the status is that of the last
+    // command substitution performed, or zero if there was none.
+    check("x=$(false); echo $?", "1\n", 0);
+    check("x=$(false) || echo failed", "failed\n", 0);
+    check("x=`false`; echo $?", "1\n", 0);
+    check("false; x=$(true); echo $?", "0\n", 0);
+    check("false; x=1; echo $?", "0\n", 0);
+    check("x=$(false) y=$(true); echo $?", "0\n", 0);
+    check("x=$(true) y=$(false); echo $?", "1\n", 0);
+    // Redirections only, or together with assignments; the assignments are
+    // expanded after the redirections.
+    check("x=$(false) </dev/null; echo $?", "1\n", 0);
+    check("false; x=1 </dev/null; echo $?", "0\n", 0);
+    check("<$(false)/dev/null; echo $?", "1\n", 0);
+    check("x=$(true) <$(false)/dev/null; echo $?", "0\n", 0);
+    check("x=$(false) <$(true)/dev/null; echo $?", "1\n", 0);
+    check("true | x=$(false); echo $?", "1\n", 0);
+}

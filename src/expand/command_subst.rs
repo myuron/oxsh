@@ -11,24 +11,26 @@ use crate::{exec, parser};
 /// whose variables are a copy of `vars` (XCU 2.12), and
 /// returns its standard output with trailing newlines removed. `stdin`, when
 /// given, becomes the subshell's standard input (the pipe feeding the
-/// pipeline stage being expanded); otherwise the shell's is inherited. Errors are
-/// reported on stderr and yield an empty result.
+/// pipeline stage being expanded); otherwise the shell's is inherited.
+/// Also returns the subshell's exit status, which becomes `$?` of a simple
+/// command without a command name (XCU 2.9.1). Errors are reported on
+/// stderr and yield an empty result with status 1.
 pub fn substitute(
     script: &str,
     last_status: i32,
     vars: &Variables,
     stdin: Option<BorrowedFd<'_>>,
-) -> String {
+) -> (String, i32) {
     match capture(script, last_status, vars, stdin) {
-        Ok(mut out) => {
+        Ok((mut out, status)) => {
             while out.last() == Some(&b'\n') {
                 out.pop();
             }
-            String::from_utf8_lossy(&out).into_owned()
+            (String::from_utf8_lossy(&out).into_owned(), status)
         }
         Err(e) => {
             eprintln!("oxsh: command substitution: {e}");
-            String::new()
+            (String::new(), 1)
         }
     }
 }
@@ -55,7 +57,7 @@ fn capture(
     last_status: i32,
     vars: &Variables,
     stdin: Option<BorrowedFd<'_>>,
-) -> io::Result<Vec<u8>> {
+) -> io::Result<(Vec<u8>, i32)> {
     let (mut reader, writer) = io::pipe()?;
     // Anything still buffered would otherwise be written twice.
     io::stdout().flush()?;
@@ -87,8 +89,8 @@ fn capture(
     drop(writer);
     let mut out = Vec::new();
     let read = reader.read_to_end(&mut out);
-    wait(pid)?;
-    read.map(|_| out)
+    let status = wait(pid)?;
+    read.map(|_| (out, status))
 }
 
 fn run(script: &str, last_status: i32, vars: &Variables) -> i32 {
@@ -101,13 +103,19 @@ fn run(script: &str, last_status: i32, vars: &Variables) -> i32 {
     }
 }
 
-fn wait(pid: libc::pid_t) -> io::Result<()> {
+/// Waits for the child `pid` and returns its exit status: the exit code, or
+/// 128 plus the signal number if a signal ended it.
+fn wait(pid: libc::pid_t) -> io::Result<i32> {
     loop {
         let mut status = 0;
         // SAFETY: waits for the child forked above; `status` is a valid
         // out-pointer.
         if unsafe { libc::waitpid(pid, &mut status, 0) } >= 0 {
-            return Ok(());
+            return Ok(if libc::WIFSIGNALED(status) {
+                128 + libc::WTERMSIG(status)
+            } else {
+                libc::WEXITSTATUS(status)
+            });
         }
         let err = io::Error::last_os_error();
         if err.kind() != io::ErrorKind::Interrupted {
@@ -124,5 +132,23 @@ mod tests {
     fn issue_31_unescape_backquoted() {
         assert_eq!(unescape_backquoted("echo \\`echo hi\\`"), "echo `echo hi`");
         assert_eq!(unescape_backquoted("a\\$b\\\\c\\d"), "a$b\\c\\d");
+    }
+
+    #[test]
+    fn issue_31_wait_converts_exit_and_signal_status() {
+        for (code, signal, expected) in [(3, None, 3), (0, Some(libc::SIGKILL), 128 + 9)] {
+            // SAFETY: the child only calls async-signal-safe functions.
+            let pid = unsafe { libc::fork() };
+            assert!(pid >= 0);
+            if pid == 0 {
+                if let Some(sig) = signal {
+                    // SAFETY: raises a signal in this child process.
+                    unsafe { libc::raise(sig) };
+                }
+                // SAFETY: terminates the forked child.
+                unsafe { libc::_exit(code) }
+            }
+            assert_eq!(wait(pid).unwrap(), expected);
+        }
     }
 }
