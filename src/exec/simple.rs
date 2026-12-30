@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
 
 use super::redirect::Redirections;
+use crate::builtins;
 use crate::expand::glob::{expand_pathname, set_noglob};
 use crate::expand::{expand_parameters, expand_word_with_stdin};
 use crate::parser::ast::SimpleCommand;
@@ -102,6 +103,9 @@ pub fn execute_simple(
     if let Some(status) = set_option_stub(cmd)? {
         return Ok(status);
     }
+    if let Some(status) = run_builtin(cmd, last_status, vars)? {
+        return Ok(status);
+    }
     match spawn_simple(cmd, last_status, vars, &StdIo::default())? {
         Some(child) => wait_child(child),
         None => Ok(0),
@@ -125,6 +129,30 @@ fn set_option_stub(cmd: &SimpleCommand) -> Result<Option<i32>, ExecError> {
         set_noglob(arg == "-f");
     }
     Ok(Some(0))
+}
+
+/// Runs `cmd` as a built-in (in the shell process) if its name is one.
+/// Returns `None` if it is not a built-in.
+fn run_builtin(
+    cmd: &SimpleCommand,
+    last_status: i32,
+    vars: &Variables,
+) -> Result<Option<i32>, ExecError> {
+    let Some(builtin) = cmd.words.first().and_then(|name| builtins::find(name)) else {
+        return Ok(None);
+    };
+    if !cmd.assignments.is_empty() {
+        return Err(ExecError::Unsupported("variable assignments"));
+    }
+    if !cmd.redirects.is_empty() {
+        return Err(ExecError::Unsupported("redirections"));
+    }
+    let args: Vec<String> = cmd.words[1..]
+        .iter()
+        .flat_map(|w| expand_pathname(&expand_parameters(w, last_status, vars)))
+        .map(|w| builtins::remove_quotes(&w))
+        .collect();
+    Ok(Some(builtin(&args)))
 }
 
 /// Waits for `child` and returns its exit status.
